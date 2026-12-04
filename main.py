@@ -1,386 +1,217 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
-from openai import OpenAI
-import psycopg2
-import os
-from datetime import datetime, timedelta
-from instrucoes import INSTRUCOES_SEMA
-from inicializacao import router
+"""SEMA: backend (FastAPI).
 
-app = FastAPI()
+Rotas (todas, menos "/", exigem o header X-API-Key):
+    GET  /                          saúde (usado pelo Render e pelo cliente para acordar o servidor)
+    GET  /usuarios                  lista os usuários cadastrados
+    POST /usuarios                  cadastra um usuário
+    POST /sessoes                   abre uma sessão (usuário ou visitante)
+    POST /chat                      manda uma mensagem e recebe a resposta
+    POST /sessoes/{id}/encerrar     encerra a sessão (/sair ou /trocar usuario)
+"""
 
-app.include_router(router)
+import logging
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 
-client = OpenAI(
-    api_key=os.getenv("OPENAI_API_KEY")
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
+from pydantic import BaseModel, StringConstraints, model_validator
+
+import config
+import db
+import llm
+import memoria
+from inicializacao import router as router_usuarios
+from seguranca import exigir_chave
+from sessoes import SessaoNaoEncontrada, SessaoOcupada, UsuarioNaoEncontrado, sessoes
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+log = logging.getLogger("sema")
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+# Nunca logar o conteúdo das conversas: só ids curtos, contagens e tempos.
 
-# =========================
-# RAM DA SESSÃO
-# =========================
-memoria_ram = []
+COMANDOS = {
+    "/sair": "sair",
+    "/trocar usuario": "trocar_usuario",
+    "/trocar usuário": "trocar_usuario",
+}
 
-# =========================
-# CACHE GLOBAL
-# =========================
-memoria_base_cache = ""
-memoria_ontem_cache = ""
-usuario_atual_id = None
-usuario_atual_nome = ""
-usuario_atual_tipo = "visitante"
 
-# =========================
-# MODELS
-# =========================
-class Mensagem(BaseModel):
-    texto: str
+# ----------------------------------------------------------------------
+# Tarefa de fundo: encerra sessões inativas
+# ----------------------------------------------------------------------
+_parar = threading.Event()
 
-    id: int | None = None
 
-    nome: str = ""
-    pronome: str = ""
-    memoria: str = ""
+def _vigia_inatividade():
+    while not _parar.is_set():
+        try:
+            n = sessoes.varrer_inativas()
+            if n:
+                log.info("%s sessão(ões) encerrada(s) por inatividade", n)
+        except Exception:
+            log.exception("Falha ao varrer sessões inativas")
+        _parar.wait(60)
 
-    tipo: str = "usuario"
 
-# =========================
-# MEMÓRIA BASE
-# =========================
-def carregar_memoria_base():
-
-    if not DATABASE_URL:
-        return "Você é a Sema."
-
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.validar()
+    db.abrir_pool()
     try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode="require")
-        cur = conn.cursor()
+        db.aplicar_schema()
+    except Exception:
+        log.exception("Não consegui conferir o schema agora; sigo mesmo assim")
+    _parar.clear()
+    vigia = threading.Thread(target=_vigia_inatividade, name="vigia", daemon=True)
+    vigia.start()
+    log.info("SEMA no ar (modelo %s)", config.MODELO)
+    yield
+    _parar.set()
+    vigia.join(timeout=5)
+    db.fechar_pool()
 
-        cur.execute("""
-            SELECT chave, valor
-            FROM memoria_base
-        """)
 
-        dados = cur.fetchall()
+app = FastAPI(title="SEMA", lifespan=lifespan)
+app.include_router(router_usuarios)
 
-        cur.close()
-        conn.close()
 
-        return (
-            "Você é a Sema.\n\n"
-            + "\n".join(f"- {k}: {v}" for k, v in dados)
-        )
+# ----------------------------------------------------------------------
+# Erros com status HTTP correto (e sem vazar detalhes internos)
+# ----------------------------------------------------------------------
+@app.exception_handler(llm.ErroIA)
+def _erro_ia(request: Request, e: llm.ErroIA):
+    return JSONResponse(status_code=e.status, content={"detail": e.mensagem})
 
-    except Exception as e:
-        print("ERRO MEMÓRIA BASE:", e)
-        return "Você é a Sema."
 
-# =========================
-# MEMÓRIA DE ONTEM
-# =========================
-def carregar_memoria_ontem(usuario_id):
+@app.exception_handler(PoolTimeout)
+@app.exception_handler(psycopg.OperationalError)
+def _erro_banco(request: Request, e: Exception):
+    log.error("Banco indisponível: %s", type(e).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Banco de dados indisponível no momento. Tente de novo."},
+        headers={"Retry-After": "5"},
+    )
 
-    if not DATABASE_URL:
-        return ""
 
-    if not usuario_id:
-        return ""
+@app.exception_handler(Exception)
+def _erro_geral(request: Request, e: Exception):
+    log.error("Erro inesperado em %s %s: %s", request.method, request.url.path, type(e).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Erro interno no servidor."},
+    )
 
-    try:
 
-        conn = psycopg2.connect(
-            DATABASE_URL,
-            sslmode="require"
-        )
+def _nao_encontrada() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Sessão não encontrada ou já encerrada. Abra uma nova sessão.",
+    )
 
-        cur = conn.cursor()
 
-        hoje = datetime.now().date()
-
-        # Conversas de hoje
-        cur.execute("""
-            SELECT conteudo
-            FROM memoria_diario_v2
-            WHERE usuario_id = %s
-            AND data = %s
-        """, (
-            usuario_id,
-            hoje
-        ))
-
-        resultado_hoje = cur.fetchone()
-
-        memoria_hoje = (
-            resultado_hoje[0]
-            if resultado_hoje
-            else ""
-        )
-
-        # Último dia anterior
-        cur.execute("""
-            SELECT conteudo, data
-            FROM memoria_diario_v2
-            WHERE usuario_id = %s
-            AND data < %s
-            ORDER BY data DESC
-            LIMIT 1
-        """, (
-            usuario_id,
-            hoje
-        ))
-
-        resultado_anterior = cur.fetchone()
-
-        memoria_anterior = ""
-
-        if resultado_anterior:
-
-            conteudo, data_memoria = resultado_anterior
-
-            memoria_anterior = f"""
-ÚLTIMO DIA DE CONVERSA ({data_memoria})
-
-{conteudo}
-"""
-
-        cur.close()
-        conn.close()
-
-        return f"""
-CONVERSAS DE HOJE
-
-{memoria_hoje}
-
-{memoria_anterior}
-"""
-
-    except Exception as e:
-
-        print("ERRO MEMÓRIA:", e)
-
-        return ""
-
-# =========================
-# START
-# =========================
-@app.get("/start")
-def start():
-
-    global memoria_base_cache
-    global memoria_ontem_cache
-
-    memoria_ram.clear()
-
-    memoria_base_cache = carregar_memoria_base()
-    memoria_ontem_cache = ""
-
-    print("✔ Memória Base carregada")
-    print("✔ Memória de ontem carregada")
-
-    return {
-        "status": "ok",
-        "memoria_base": memoria_base_cache,
-        "memoria_ontem": memoria_ontem_cache
-    }
-
-# =========================
-# HOME
-# =========================
+# ----------------------------------------------------------------------
+# Rotas
+# ----------------------------------------------------------------------
 @app.get("/")
-def home():
+def saude():
     return {"status": "online"}
 
-# =========================
-# CHAT
-# =========================
-@app.post("/chat")
-def chat(msg: Mensagem):
 
-    global usuario_atual_id
-    global usuario_atual_nome
-    global usuario_atual_tipo
-    global memoria_ontem_cache
+class PedidoSessao(BaseModel):
+    usuario_id: int | None = None
+    visitante: bool = False
 
-    usuario_atual_id = msg.id
-    usuario_atual_nome = msg.nome
-    usuario_atual_tipo = msg.tipo
+    @model_validator(mode="after")
+    def _um_dos_dois(self):
+        if self.visitante == (self.usuario_id is not None):
+            raise ValueError("Informe usuario_id ou visitante=true (um dos dois).")
+        return self
 
-    if usuario_atual_tipo != "visitante":
 
-        memoria_ontem_cache = carregar_memoria_ontem(
-            usuario_atual_id
-        )
-
-        print("\nDEBUG MEMÓRIA:")
-        print(memoria_ontem_cache[:1000])
-
+@app.post("/sessoes", status_code=status.HTTP_201_CREATED, dependencies=[Depends(exigir_chave)])
+def abrir_sessao(pedido: PedidoSessao):
+    if pedido.visitante:
+        sessao = sessoes.abrir_visitante()
     else:
-
-        memoria_ontem_cache = ""
-
-    texto = msg.texto.strip()
-    comando = texto.lower()
-
-    # =========================
-    # COMANDOS
-    # =========================
-    if comando == "/sair":
-
-        salvar_diario()
-        memoria_ram.clear()
-
-        return {
-            "resposta": "Sessão finalizada. Conversa salva no diário."
-        }
-
-    if comando == "/trocar usuario":
-
-        salvar_diario()
-        memoria_ram.clear()
-
-        return {
-            "resposta": "Usuário alterado."
-        }
-
-    # =========================
-    # MEMÓRIA RAM
-    # =========================
-    memoria_ram.append(("user", texto))
-
-    if len(memoria_ram) > 100:
-        memoria_ram.pop(0)
-
-    conversa_atual = "\n".join(
-        f"{role}: {conteudo}"
-        for role, conteudo in memoria_ram[-10:]
-    )
-
-    perfil_usuario = f"""
-Perfil do usuário:
-
-Nome: {msg.nome}
-Pronome: {msg.pronome}
-
-Informações conhecidas:
-{msg.memoria}
-"""
-
-    agora = datetime.now()
-
-    contexto_temporal = f"""
-Data atual: {agora.strftime('%d/%m/%Y')}
-Hora atual: {agora.strftime('%H:%M')}
-Local atual: São Paulo, Brasil
-"""
-
-    contexto = f"""
-{INSTRUCOES_SEMA}
-
-{contexto_temporal}
-
-{memoria_base_cache}
-
-Memória de hoje e histórico recente:
-{memoria_ontem_cache}
-
-{perfil_usuario}
-
-Memória atual:
-{conversa_atual}
-"""
-
-    print("\n========== CONTEXTO ==========")
-    print(contexto[:3000])
-    print("========== FIM CONTEXTO ==========\n")
-
-    print("\n===== INSTRUÇÕES =====")
-    print(INSTRUCOES_SEMA[:1000])
-    print("======================\n")
-    
-    resposta = client.responses.create(
-        model="gpt-5-mini",
-        input=contexto
-    )
-
-    texto_resposta = resposta.output_text.strip()
-
-    memoria_ram.append(
-        ("assistant", texto_resposta)
-    )
-
-    if len(memoria_ram) > 100:
-        memoria_ram.pop(0)
-
+        try:
+            sessao = sessoes.abrir_usuario(pedido.usuario_id)
+        except UsuarioNaoEncontrado:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuário não encontrado.") from None
     return {
-        "resposta": texto_resposta
+        "session_id": sessao.id,
+        "tipo": sessao.tipo,
+        "usuario": {"id": sessao.usuario_id, "nome": sessao.nome, "pronome": sessao.pronome},
+        "inatividade_min": config.INATIVIDADE_MIN,
     }
 
-# =========================
-# SALVAR DIÁRIO
-# =========================
-def salvar_diario():
 
-    global usuario_atual_id
-    global usuario_atual_nome
-    global usuario_atual_tipo
+Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
-    if not DATABASE_URL or not memoria_ram:
-        return
 
-    # visitante não salva histórico
-    if usuario_atual_tipo == "visitante":
-        return
+class PedidoChat(BaseModel):
+    session_id: uuid.UUID
+    texto: Texto
+
+
+@app.post("/chat", dependencies=[Depends(exigir_chave)])
+def chat(pedido: PedidoChat):
+    sessao_id = str(pedido.session_id)
+    texto = pedido.texto
+
+    # Compatibilidade: os comandos também funcionam pelo /chat.
+    motivo = COMANDOS.get(texto.lower())
+    if motivo:
+        sessoes.encerrar(sessao_id, motivo)
+        return {"resposta": "Sessão encerrada.", "encerrada": True}
+
+    if len(texto) > config.TEXTO_MAX:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            f"Mensagem longa demais (máximo {config.TEXTO_MAX} caracteres).",
+        )
 
     try:
+        sessao = sessoes.obter(sessao_id)
+    except SessaoNaoEncontrada:
+        raise _nao_encontrada() from None
 
-        conn = psycopg2.connect(
-            DATABASE_URL,
-            sslmode="require"
+    if not sessao.trava.acquire(timeout=2):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Ainda estou respondendo a mensagem anterior."
         )
+    try:
+        if sessao.encerrada:
+            raise _nao_encontrada()
+        inicio = time.monotonic()
+        sessoes.registrar(sessao, "user", texto)
+        resposta = llm.gerar(memoria.montar_instrucoes(sessao), list(sessao.historico))
+        sessoes.registrar(sessao, "assistant", resposta)
+    finally:
+        sessao.trava.release()
 
-        cur = conn.cursor()
+    log.info(
+        "chat sessao=%s tipo=%s historico=%s tempo=%.1fs",
+        sessao.curto, sessao.tipo, len(sessao.historico), time.monotonic() - inicio,
+    )
+    return {"resposta": resposta, "encerrada": False}
 
-        data = datetime.now().date()
 
-        sessao = "=== SESSÃO ===\n\n"
-        sessao += "\n".join(
-            f"{role}: {texto}"
-            for role, texto in memoria_ram
-        )
+class PedidoEncerrar(BaseModel):
+    motivo: Literal["sair", "trocar_usuario"] = "sair"
 
-        cur.execute("""
-            INSERT INTO memoria_diario_v2
-            (
-                usuario_id,
-                usuario,
-                data,
-                conteudo
-            )
-            VALUES (%s, %s, %s, %s)
 
-            ON CONFLICT (usuario_id, data)
-
-            DO UPDATE SET
-            conteudo = memoria_diario_v2.conteudo
-                       || E'\n\n'
-                       || EXCLUDED.conteudo
-        """, (
-            usuario_atual_id,
-            usuario_atual_nome,
-            data,
-            sessao
-        ))
-
-        conn.commit()
-
-        cur.close()
-        conn.close()
-
-        print(
-            f"✔ Diário salvo para "
-            f"{usuario_atual_nome}"
-        )
-
-    except Exception as e:
-        print("❌ ERRO DIÁRIO:", e)
+@app.post("/sessoes/{sessao_id}/encerrar", dependencies=[Depends(exigir_chave)])
+def encerrar_sessao(sessao_id: uuid.UUID, pedido: PedidoEncerrar | None = None):
+    motivo = pedido.motivo if pedido else "sair"
+    encerrou = sessoes.encerrar(str(sessao_id), motivo)
+    return {"status": "encerrada" if encerrou else "ja_encerrada"}

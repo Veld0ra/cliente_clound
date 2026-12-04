@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS sessoes (
     iniciada_em      TIMESTAMPTZ NOT NULL DEFAULT now(),
     ultima_atividade TIMESTAMPTZ NOT NULL DEFAULT now(),
     encerrada_em     TIMESTAMPTZ,
-    -- 'sair', 'trocar_usuario', 'inatividade' ou 'reinicio'
+    -- 'sair', 'trocar_usuario' ou 'inatividade'
     motivo_encerramento TEXT,
     -- já gerou resumo do diário e atualizou o perfil
     processada       BOOLEAN     NOT NULL DEFAULT false
