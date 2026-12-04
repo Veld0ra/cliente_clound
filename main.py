@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timedelta
 from instrucoes import INSTRUCOES_SEMA
 from inicializacao import router
+from salas import contexto_salas
 
 app = FastAPI()
 
@@ -285,6 +286,8 @@ Memória de hoje e histórico recente:
 {memoria_ontem_cache}
 
 {perfil_usuario}
+
+{contexto_salas(texto)}
 
 Memória atual:
 {conversa_atual}
