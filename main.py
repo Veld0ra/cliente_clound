@@ -6,7 +6,7 @@ import os
 from datetime import datetime, timedelta
 from instrucoes import INSTRUCOES_SEMA
 from inicializacao import router
-from salas import contexto_salas
+import semap
 
 app = FastAPI()
 
@@ -287,8 +287,6 @@ Memória de hoje e histórico recente:
 
 {perfil_usuario}
 
-{contexto_salas(texto)}
-
 Memória atual:
 {conversa_atual}
 """
@@ -301,12 +299,16 @@ Memória atual:
     print(INSTRUCOES_SEMA[:1000])
     print("======================\n")
     
-    resposta = client.responses.create(
-        model="gpt-5-mini",
-        input=contexto
-    )
-
-    texto_resposta = resposta.output_text.strip()
+    try:
+        # A Sema pode buscar no SEMAP (salas, professores, setores, blocos)
+        texto_resposta = semap.responder(client, "gpt-5-mini", contexto)
+    except Exception as e:
+        print("ERRO SEMAP NA RESPOSTA:", e)
+        resposta = client.responses.create(
+            model="gpt-5-mini",
+            input=contexto
+        )
+        texto_resposta = resposta.output_text.strip()
 
     memoria_ram.append(
         ("assistant", texto_resposta)
