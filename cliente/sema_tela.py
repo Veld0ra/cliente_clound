@@ -1,7 +1,8 @@
 """Aparência do cliente, toda em azul e em tela cheia.
 
 * Tela inicial ("holograma"): logo, menu e sugestões de perguntas.
-* Conversa: o rosto da SEMA em cima, que muda de expressão, e o quadro embaixo.
+* Conversa: o quadro em tela cheia. Com /rosto, o rosto da SEMA aparece em cima
+  e muda de expressão.
 
 Só biblioteca padrão. As figuras são espaços com cor de fundo, que funcionam
 em qualquer fonte, inclusive no console puro da Raspberry (TERM=linux).
@@ -9,15 +10,18 @@ em qualquer fonte, inclusive no console puro da Raspberry (TERM=linux).
 
 from __future__ import annotations
 
+import ctypes
 import os
+import random
 import re
 import shutil
-import subprocess
 import sys
 import textwrap
 import threading
 import time
-from pathlib import Path
+from itertools import groupby
+
+import sema_cenas as cenas
 
 CONSOLE = os.environ.get("TERM") == "linux"
 
@@ -69,9 +73,11 @@ ROSTOS = {
 COR_PIXEL = {"#": 4, "o": 7, "=": 3, "m": 5}
 
 
-def desenho_rosto(humor: str, falando: bool = False) -> list[str]:
+def desenho_rosto(humor: str, falando: bool = False, piscando: bool = False) -> list[str]:
     """As 7 linhas do rosto, com 26 pixels de largura."""
     esq, dire, boca = ROSTOS.get(humor, ROSTOS["neutra"])
+    if piscando:
+        esq = dire = "fechado"
     olho_dir = OLHOS[dire]
     if dire in ("bravo", "triste"):  # o lado direito é espelhado
         olho_dir = tuple(l[::-1] for l in olho_dir)
@@ -81,28 +87,46 @@ def desenho_rosto(humor: str, falando: bool = False) -> list[str]:
 
 
 # ----------------------------------------------------------------------
-# Terminal: letra, cores e posição
+# Terminal: pixels, cores e posição
 # ----------------------------------------------------------------------
-def _aumentar_letra() -> None:
-    """Na tela ligada à Raspberry, usa a maior letra que deixa ~72 colunas.
+class _Fonte(ctypes.Structure):  # struct console_font_op do Linux
+    _fields_ = [("op", ctypes.c_uint), ("flags", ctypes.c_uint), ("width", ctypes.c_uint),
+                ("height", ctypes.c_uint), ("charcount", ctypes.c_uint), ("data", ctypes.c_void_p)]
 
-    Só vale no console (TERM=linux); pelo ssh quem manda é o outro computador.
-    """
-    if not shutil.which("setfont"):
-        return
+
+KDFONTOP, GRAVAR, LER = 0x4B72, 0, 1
+METADE = "▀"  # metade de cima na cor da letra, metade de baixo na cor do fundo
+_fonte_antiga: "tuple[_Fonte, ctypes.Array] | None" = None
+
+
+def _criar_metade() -> None:
+    """A fonte do console da Raspberry não tem "▀": redesenha o "█" dela como "▀"."""
+    global METADE, _fonte_antiga
+    METADE = ""  # se não der, cada linha de texto mostra um pixel só
     try:
-        tela = int(Path("/sys/class/graphics/fb0/virtual_size").read_text().split(",")[0])
-    except (OSError, ValueError):
-        tela = 1280
-    fontes = [(16, "32x16"), (14, "28x14"), (12, "24x12"), (10, "20x10"), (8, "16")]
-    # "-d" dobra a fonte; em sistemas sem essa opção o setfont falha e segue a lista.
-    opcoes = [(l * 2, ["-d"], n) for l, n in fontes] + [(l, [], n) for l, n in fontes]
-    for larg, extra, nome in opcoes:
-        if tela // larg < 72:
-            continue
-        r = subprocess.run(["setfont", *extra, f"Lat15-TerminusBold{nome}"], capture_output=True)
-        if r.returncode == 0:
+        import fcntl
+
+        dados = ctypes.create_string_buffer(65536)
+        f = _Fonte(LER, 0, 32, 32, 512, ctypes.addressof(dados))
+        fcntl.ioctl(sys.stdin.fileno(), KDFONTOP, f)
+        por_linha = (f.width + 7) // 8
+        cheia = (((1 << f.width) - 1) << (por_linha * 8 - f.width)).to_bytes(por_linha, "big")
+        letra = 32 * por_linha  # o Linux reserva 32 linhas para cada letra
+        for n in range(f.charcount):
+            if dados.raw[n * letra:n * letra + f.height * por_linha] == cheia * f.height:
+                break
+        else:
             return
+        novos = ctypes.create_string_buffer(dados.raw, 65536)
+        meio = f.height // 2
+        novos[n * letra + meio * por_linha:(n + 1) * letra] = bytes(letra - meio * por_linha)
+        fcntl.ioctl(sys.stdin.fileno(), KDFONTOP,
+                    _Fonte(GRAVAR, 0, f.width, f.height, f.charcount, ctypes.addressof(novos)))
+        f.op, f.data = GRAVAR, ctypes.addressof(dados)
+        _fonte_antiga = f, dados
+        METADE = "█"
+    except (ImportError, OSError, ValueError):
+        pass
 
 
 def tamanho() -> tuple[int, int]:
@@ -135,14 +159,24 @@ def _limpar() -> None:
 
 def iniciar() -> None:
     if CONSOLE:
-        _aumentar_letra()
+        if not _fonte_antiga:
+            _criar_metade()
         # Troca as 16 cores do console pelos tons de azul.
         _escrever(*(f"\033]P{i:x}{AZUIS[i % 8]}" for i in range(16)))
     _limpar()
 
 
 def restaurar() -> None:
-    """Devolve o terminal ao normal, com as cores de antes."""
+    """Devolve o terminal ao normal, com a fonte e as cores de antes."""
+    global _fonte_antiga
+    if _fonte_antiga:
+        import fcntl
+
+        try:
+            fcntl.ioctl(sys.stdin.fileno(), KDFONTOP, _fonte_antiga[0])
+        except (OSError, ValueError):
+            pass
+        _fonte_antiga = None
     _escrever("\033]R" if CONSOLE else "", "\033[0m\033[2J\033[H\033[?25h")
 
 
@@ -160,8 +194,26 @@ def _pixels(linha: str, px: int, cores) -> str:
     """Linha de pixels (espaço = vazio) no centro da tela, de ponta a ponta."""
     colunas, _ = tamanho()
     margem = " " * max(0, (colunas - len(linha) * px) // 2)
-    corpo = "".join(cor(7, 0 if p == " " else cores(p)) + " " * px for p in linha)
+    corpo = "".join(cor(7, 0 if p == " " else cores(p)) + " " * (px * len(list(g)))
+                    for p, g in groupby(linha))
     return cor(7) + margem + corpo + cor(7)
+
+
+def _grade(g, linha: int, coluna: int, antes: dict[int, str]) -> str:
+    """Desenha uma grade de sema_cenas (2 pixels por linha), só onde mudou."""
+    partes = []
+    for n, (cima, baixo) in enumerate(zip(g[::2], g[1::2])):
+        texto = ""
+        for (a, b), iguais in groupby(zip(cima, baixo)):
+            q = len(list(iguais))
+            if a == b or not METADE:
+                texto += cor(7, b or a) + " " * q
+            else:
+                texto += cor(a, b) + METADE * q
+        if antes.get(linha + n) != texto:
+            antes[linha + n] = texto
+            partes += [_em(linha + n, coluna), texto]
+    return "".join(partes)
 
 
 def _caixa(topo: int, esq: int, altura: int, larg: int, tom: int, nome: str = "") -> None:
@@ -174,17 +226,43 @@ def _caixa(topo: int, esq: int, altura: int, larg: int, tom: int, nome: str = ""
     _escrever(*partes)
 
 
-def ler(rotulo: str = ">") -> str:
-    """Lê uma linha na caixa de baixo."""
+def ler(animacao=None) -> str:
+    """Lê uma linha na caixa de baixo.
+
+    animacao(i) devolve o texto do quadro i ("" = nada muda), desenhado a cada
+    0,15s enquanto a pessoa digita, sem tirar o cursor do lugar.
+    """
     colunas, linhas = tamanho()
     _caixa(linhas - 2, 1, 3, colunas, 4)
     _escrever(_em(linhas - 1), "\033[?25h")
     # \001 e \002 avisam o readline que as cores não ocupam espaço.
-    return input(f"\001{cor(4)}\002│ \001{cor(5, 0, True)}\002{rotulo} \001{cor(7, 0, True)}\002").strip()
+    parar = threading.Event()
+
+    def animar() -> None:
+        i = 0
+        while not parar.wait(0.15):
+            quadro = animacao(i)
+            if quadro:
+                _escrever("\0337\033[?25l" + quadro + "\0338\033[?25h")
+            i += 1
+
+    thread = threading.Thread(target=animar, daemon=True) if animacao else None
+    if thread:
+        thread.start()
+    try:
+        return input(f"\001{cor(4)}\002│ \001{cor(5, 0, True)}\002> \001{cor(7, 0, True)}\002").strip()
+    finally:
+        parar.set()
+        if thread:
+            thread.join()
 
 
-def tela_inicial(titulo: str, itens=(), aviso: str = "") -> None:
-    """Holograma: logo em degradê, menu e sugestões de perguntas."""
+def tela_inicial(titulo: str, itens=(), aviso: str = ""):
+    """Holograma: logo em degradê, menu e sugestões de perguntas.
+
+    Em tela grande tem os gatinhos em cima do menu e o circuito do congresso dentro
+    dele. Devolve essa animação, para passar ao ler() (None se não couber).
+    """
     _limpar()
     colunas, linhas = tamanho()
     base = len("SEMA") * 5 + 3
@@ -198,6 +276,9 @@ def tela_inicial(titulo: str, itens=(), aviso: str = "") -> None:
             _escrever(_em(y), _pixels(pixels, px, lambda p: 6 - i))
             y += 1
     y += 1
+    gatos = y if linhas >= 34 else 0  # linha onde começam, em cima do menu
+    if gatos:
+        y += cenas.ALTURA_GATOS // 2
 
     altura = linhas - 2 - y
     lateral = 22 if colunas >= 70 else 0
@@ -221,6 +302,22 @@ def tela_inicial(titulo: str, itens=(), aviso: str = "") -> None:
     if aviso:
         _escrever(_em(y + altura - 2, 3), cor(5), _so_texto(aviso)[: larg - 4])
 
+    placa = y + 3 + min(len(itens), cabem)  # o circuito fica entre os itens e o aviso
+    alt_placa = y + altura - 2 - placa
+    com_placa = larg >= 100 and alt_placa >= 9
+    if not (gatos or com_placa):
+        return None
+    antes: dict[int, str] = {}
+
+    def quadro(i: int) -> str:
+        texto = _grade(cenas.gatos(i, colunas), gatos, 1, antes) if gatos else ""
+        if com_placa:
+            texto += _grade(cenas.circuito(i, larg - 4, alt_placa * 2), placa, 3, antes)
+        return texto
+
+    _escrever(quadro(0))
+    return quadro
+
 
 # ----------------------------------------------------------------------
 # Conversa
@@ -229,23 +326,52 @@ class TelaConversa:
     def __init__(self, nome: str):
         self.nome = nome
         self.humor = "neutra"
+        self.com_rosto = False
         self.falas: list[tuple[str, str]] = []
 
     def _medidas(self):
         colunas, linhas = tamanho()
         px, py = (4, 2) if colunas >= 106 and linhas >= 34 else (2, 1) if colunas >= 54 else (1, 1)
-        topo_caixa = 7 * py + (2 if linhas >= 20 else 1)
+        topo_caixa = 7 * py + (2 if linhas >= 20 else 1) if self.com_rosto else 1
         return colunas, linhas, px, py, topo_caixa
 
-    def rosto(self, humor: str | None = None, falando: bool = False) -> None:
-        colunas, linhas, px, py, topo = self._medidas()
+    def _pintar(self, desenho: list[str]) -> str:
+        _, _, px, py, topo = self._medidas()
         y = topo - 7 * py
         partes = []
-        for linha in desenho_rosto(humor or self.humor, falando):
+        for linha in desenho:
             for _ in range(py):
                 partes += [_em(y), _pixels(linha, px, COR_PIXEL.get)]
                 y += 1
-        _escrever(*partes)
+        return "".join(partes)
+
+    def rosto(self, humor: str | None = None, falando: bool = False) -> None:
+        if self.com_rosto:
+            _escrever(self._pintar(desenho_rosto(humor or self.humor, falando)))
+
+    def parado(self, i: int) -> str:
+        """Animação enquanto espera a pessoa digitar: pisca de vez em quando."""
+        if not self.com_rosto or i % 26 not in (24, 25):
+            return ""
+        return self._pintar(desenho_rosto(self.humor, piscando=i % 26 == 24))
+
+    def despedida(self) -> None:
+        """Fica com raiva, balança a cabeça e some."""
+        if not self.com_rosto:
+            return
+        _escrever("\033[?25l")
+        bravo = desenho_rosto("brava")
+        for passo in (0, 1, 0, -1, 0, 1, 0, -1, 0):
+            _escrever(self._pintar([l[passo:] + l[:passo] for l in bravo]))
+            time.sleep(0.12)
+        pontos = [(y, x) for y, l in enumerate(bravo) for x, p in enumerate(l) if p != " "]
+        random.shuffle(pontos)
+        while pontos:
+            pontos = pontos[12:]
+            resta = set(pontos)
+            _escrever(self._pintar(["".join(p if (y, x) in resta else " " for x, p in enumerate(l))
+                                    for y, l in enumerate(bravo)]))
+            time.sleep(0.09)
 
     def texto(self) -> None:
         """Preenche o quadro com as últimas falas."""

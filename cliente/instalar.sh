@@ -14,7 +14,7 @@ REPO="Veld0ra/cliente_clound"
 RAMO="${SEMA_RAMO:-main}"
 DEST="${SEMA_DIR:-$HOME/sema}"
 BIN="$HOME/.local/bin"
-ARQUIVOS=(sema.py sema_tela.py sema_api.py requirements.txt .env.example instalar.sh)
+ARQUIVOS=(sema.py sema_tela.py sema_cenas.py sema_api.py requirements.txt .env.example instalar.sh)
 
 verde() { printf '\033[1;32m%s\033[0m\n' "$*"; }
 amarelo() { printf '\033[1;33m%s\033[0m\n' "$*"; }

@@ -157,8 +157,21 @@ Se aparecer "command not found" logo depois de instalar, saia (`exit`) e entre d
 |---|---|
 | `/voltar` ou `/trocar` | Salva a conversa e volta à tela inicial (menu de usuários) |
 | `/sair` | Salva a conversa e fecha (`Ctrl+C` e `Ctrl+D` também) |
+| `/rosto` e `/sem rosto` | Mostra e tira o rosto da SEMA (começa sem) |
 | `/limpar` | Limpa a tela |
 | `/ajuda` | Mostra os comandos |
+
+### Modo exposição: abrir no login e fechar só com comando secreto
+
+```bash
+sema --abrir-no-login
+```
+
+Pede um comando secreto (fica só no `.env` da Raspberry e não aparece no `/ajuda`). A partir daí a
+SEMA abre sozinha em todo login, e `/sair`, `Ctrl+C` e `Ctrl+D` não fecham mais: só o comando
+secreto leva ao terminal. Para desfazer: `sema --nao-abrir-no-login`. Se esquecer o comando, rode
+do seu computador `ssh -t sema-casa ".local/bin/sema --nao-abrir-no-login"`.
+Não use junto com o `--servico` abaixo.
 
 ### Abrir sozinha ao ligar (opcional)
 
