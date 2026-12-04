@@ -20,10 +20,11 @@ Nenhuma chave fica no código ou no git: tudo vai em variáveis de ambiente (Ren
 ## 1. Subir o banco (Neon)
 
 1. Em <https://console.neon.tech>, crie um projeto (região **São Paulo / sa-east-1**, se houver).
-2. No painel do projeto, clique em **Connect**, **desligue "Connection pooling"** (o backend já tem
-   o próprio pool) e copie a *connection string*. Ela fica assim:
-   `postgresql://usuario:senha@ep-xxxx.sa-east-1.aws.neon.tech/neondb?sslmode=require`
-   Guarde-a: é o `DATABASE_URL` do Render.
+2. No painel do projeto, clique em **Connect** e copie a *connection string* como vier (com
+   "Connection pooling" ligado; o host termina em `-pooler`):
+   `postgresql://usuario:senha@ep-xxxx-pooler.sa-east-1.aws.neon.tech/neondb?sslmode=require`
+   Guarde-a: é o `DATABASE_URL` do Render. Opcional: desligue "Connection pooling", copie de novo
+   e guarde como `DATABASE_URL_UNPOOLED`; o backend usa essa para criar as tabelas.
 3. Abra o **SQL Editor** do Neon e rode, nesta ordem:
    - todo o conteúdo de [`sql/schema.sql`](sql/schema.sql) (cria as tabelas);
    - todo o conteúdo de [`sql/memoria_base.sql`](sql/memoria_base.sql) (características da SEMA;
@@ -31,6 +32,20 @@ Nenhuma chave fica no código ou no git: tudo vai em variáveis de ambiente (Ren
 
    Os dois arquivos podem ser rodados de novo sem estragar nada. O backend também confere o
    schema sozinho quando sobe, mas a `memoria_base` só entra rodando o segundo arquivo.
+
+### Alternativa: pelo Neon CLI (no seu computador)
+
+O repositório tem o `neon.ts` do projeto (criado com `neon init`). Com Node instalado, no
+PowerShell, dentro de uma cópia do repositório:
+
+```bash
+npx neon@latest login
+npx neon@latest deploy
+npx neon@latest env pull
+```
+
+O `login` abre o navegador. O `env pull` grava `DATABASE_URL` e `DATABASE_URL_UNPOOLED` num
+`.env` local (que não vai para o git); copie os dois valores para o Render.
 
 ### Tabelas
 
@@ -65,6 +80,7 @@ Em **Environment → Environment Variables**, crie:
 |---|---|
 | `OPENAI_API_KEY` | Sua chave da OpenAI |
 | `DATABASE_URL` | A connection string do Neon (passo 1) |
+| `DATABASE_URL_UNPOOLED` | Opcional: a string sem pooling (passo 1) |
 | `SEMA_API_KEY` | Uma senha longa e aleatória, que a Raspberry vai usar |
 | `PYTHON_VERSION` | `3.12.8` (opcional; precisa ser 3.10 ou mais novo) |
 

@@ -15,6 +15,8 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -23,6 +25,14 @@ log = logging.getLogger("sema.db")
 _pool: ConnectionPool | None = None
 
 SCHEMA_SQL = Path(__file__).parent / "sql" / "schema.sql"
+
+
+def _usa_pgbouncer(url: str) -> bool:
+    """Endereço do Neon com "-pooler" passa pelo PgBouncer (modo transação)."""
+    try:
+        return "-pooler" in (conninfo_to_dict(url).get("host") or "")
+    except psycopg.ProgrammingError:
+        return "-pooler" in url
 
 
 def abrir_pool() -> None:
@@ -35,11 +45,17 @@ def abrir_pool() -> None:
     if not url:
         raise RuntimeError("DATABASE_URL não definida")
 
+    kwargs = {"row_factory": dict_row}
+    if _usa_pgbouncer(url):
+        # Pelo PgBouncer do Neon cada transação pode cair numa conexão
+        # diferente do Postgres: sem prepared statements guardados.
+        kwargs["prepare_threshold"] = None
+
     _pool = ConnectionPool(
         conninfo=url,
         min_size=1,
         max_size=int(os.environ.get("DB_POOL_MAX", "5")),
-        kwargs={"row_factory": dict_row},
+        kwargs=kwargs,
         # O Neon derruba conexões paradas e "dorme" quando ninguém usa:
         # testa cada conexão antes de entregar e descarta as velhas.
         check=ConnectionPool.check_connection,
@@ -51,7 +67,10 @@ def abrir_pool() -> None:
         open=False,
     )
     _pool.open(wait=False)
-    log.info("Pool de conexões aberto (máx. %s)", _pool.max_size)
+    log.info(
+        "Pool de conexões aberto (máx. %s, %s)",
+        _pool.max_size, "pooler do Neon" if "prepare_threshold" in kwargs else "conexão direta",
+    )
 
 
 def fechar_pool() -> None:
@@ -70,7 +89,17 @@ def conexao():
 
 
 def aplicar_schema() -> None:
-    """Cria as tabelas que faltarem (o schema.sql só cria o que não existe)."""
-    with conexao() as conn:
-        conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
+    """Cria as tabelas que faltarem (o schema.sql só cria o que não existe).
+
+    Mudança de schema vai pela conexão direta quando ela existe
+    (DATABASE_URL_UNPOOLED, como o `neon env pull` grava); senão, pelo pool.
+    """
+    sql = SCHEMA_SQL.read_text(encoding="utf-8")
+    direta = os.environ.get("DATABASE_URL_UNPOOLED", "").strip()
+    if direta:
+        with psycopg.connect(direta, connect_timeout=20) as conn:
+            conn.execute(sql)
+    else:
+        with conexao() as conn:
+            conn.execute(sql)
     log.info("Schema conferido")
