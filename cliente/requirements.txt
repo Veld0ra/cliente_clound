@@ -1,0 +1,3 @@
+# O cliente usa só a biblioteca padrão do Python (urllib, json, readline),
+# para caber folgado na memória da Raspberry Pi Zero 2 W.
+# Nenhum pacote para instalar.
