@@ -35,6 +35,18 @@ RESUMOS_NO_PROMPT = _int("SEMA_RESUMOS_NO_PROMPT", 5)
 # Tamanho máximo de uma mensagem do usuário, em caracteres.
 TEXTO_MAX = _int("SEMA_TEXTO_MAX", 4000)
 
+# Memória de longo prazo (resumo do diário e fatos do perfil, gerados quando
+# a sessão termina).
+ESFORCO_MEMORIA = os.environ.get("SEMA_ESFORCO_MEMORIA", "low")
+# Máximo de fatos guardados por usuário (os mais antigos saem primeiro).
+FATOS_MAX = _int("SEMA_FATOS_MAX", 60)
+# Máximo de fatos novos aproveitados de uma única conversa.
+FATOS_NOVOS_MAX = _int("SEMA_FATOS_NOVOS_MAX", 5)
+# Quantas vezes tenta processar uma sessão antes de desistir.
+TENTATIVAS_MAX = _int("SEMA_TENTATIVAS_MAX", 3)
+# Quantos caracteres finais da conversa vão para o resumo.
+CONVERSA_MAX_CHARS = _int("SEMA_CONVERSA_MAX_CHARS", 30000)
+
 
 def validar() -> None:
     """Falha ao subir o servidor se faltar alguma variável obrigatória."""

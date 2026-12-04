@@ -26,6 +26,7 @@ import config
 import db
 import llm
 import memoria
+from processamento import processador
 from inicializacao import router as router_usuarios
 from seguranca import exigir_chave
 from sessoes import SessaoNaoEncontrada, SessaoOcupada, UsuarioNaoEncontrado, sessoes
@@ -46,19 +47,21 @@ COMANDOS = {
 
 
 # ----------------------------------------------------------------------
-# Tarefa de fundo: encerra sessões inativas
+# Tarefa de fundo: encerra sessões inativas e retoma as que ficaram sem
+# resumo (servidor reiniciou ou a IA falhou)
 # ----------------------------------------------------------------------
 _parar = threading.Event()
 
 
-def _vigia_inatividade():
+def _vigia():
     while not _parar.is_set():
         try:
             n = sessoes.varrer_inativas()
             if n:
                 log.info("%s sessão(ões) encerrada(s) por inatividade", n)
-        except Exception:
-            log.exception("Falha ao varrer sessões inativas")
+            processador.enfileirar_pendentes()
+        except Exception as e:
+            log.error("Falha na vigia de sessões: %s", type(e).__name__)
         _parar.wait(60)
 
 
@@ -70,13 +73,17 @@ async def lifespan(app: FastAPI):
         db.aplicar_schema()
     except Exception:
         log.exception("Não consegui conferir o schema agora; sigo mesmo assim")
+    # Ao encerrar uma sessão de usuário: resumo do diário + fatos do perfil.
+    sessoes.ao_encerrar = processador.enfileirar
+    processador.iniciar()
     _parar.clear()
-    vigia = threading.Thread(target=_vigia_inatividade, name="vigia", daemon=True)
+    vigia = threading.Thread(target=_vigia, name="vigia", daemon=True)
     vigia.start()
     log.info("SEMA no ar (modelo %s)", config.MODELO)
     yield
     _parar.set()
     vigia.join(timeout=5)
+    processador.parar()
     db.fechar_pool()
 
 

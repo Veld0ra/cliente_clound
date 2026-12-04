@@ -4,6 +4,7 @@ As instruções (personalidade + contexto) vão no parâmetro "instructions" e
 a conversa vai em "input" como lista de mensagens {"role", "content"}.
 """
 
+import json
 import logging
 
 import openai
@@ -32,8 +33,7 @@ def _cli() -> OpenAI:
     return _cliente
 
 
-def gerar(instrucoes: str, mensagens: list[dict], esforco: str | None = None) -> str:
-    """Devolve o texto gerado. Lança ErroIA se algo der errado."""
+def _chamar(instrucoes: str, mensagens, esforco: str | None, **extra) -> str:
     try:
         resposta = _cli().responses.create(
             model=config.MODELO,
@@ -42,6 +42,7 @@ def gerar(instrucoes: str, mensagens: list[dict], esforco: str | None = None) ->
             reasoning={"effort": esforco or config.ESFORCO},
             # Não deixa a conversa guardada na OpenAI.
             store=False,
+            **extra,
         )
     except openai.APITimeoutError:
         log.warning("OpenAI: tempo esgotado")
@@ -64,3 +65,24 @@ def gerar(instrucoes: str, mensagens: list[dict], esforco: str | None = None) ->
         log.warning("OpenAI: resposta sem texto (status=%s)", getattr(resposta, "status", "?"))
         raise ErroIA(502, "A IA não devolveu nenhuma resposta. Tente de novo.")
     return texto
+
+
+def gerar(instrucoes: str, mensagens: list[dict], esforco: str | None = None) -> str:
+    """Resposta da SEMA na conversa. Lança ErroIA se algo der errado."""
+    return _chamar(instrucoes, mensagens, esforco)
+
+
+def gerar_json(instrucoes: str, texto: str, nome: str, schema: dict,
+               esforco: str | None = None) -> dict:
+    """Resposta em JSON que segue o schema (Structured Outputs)."""
+    bruto = _chamar(
+        instrucoes,
+        [{"role": "user", "content": texto}],
+        esforco,
+        text={"format": {"type": "json_schema", "name": nome, "schema": schema, "strict": True}},
+    )
+    try:
+        return json.loads(bruto)
+    except json.JSONDecodeError:
+        log.warning("OpenAI: JSON inválido em %s", nome)
+        raise ErroIA(502, "A IA devolveu um formato inválido.") from None

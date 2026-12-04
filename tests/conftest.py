@@ -31,6 +31,16 @@ class IAFalsa:
     def __init__(self):
         self.chamadas = []
         self.erro = None
+        self.memorias = []
+        self.erro_memoria = None
+        # O que a IA "responde" ao resumir a sessão.
+        self.memoria = {"resumo": "Conversaram sobre robôs.", "novos_fatos": [], "fatos_obsoletos": []}
+
+    def gerar_json(self, instrucoes, texto, nome, schema, esforco=None):
+        self.memorias.append({"instrucoes": instrucoes, "texto": texto, "schema": schema})
+        if self.erro_memoria:
+            raise self.erro_memoria
+        return self.memoria
 
     def __call__(self, instrucoes, mensagens, esforco=None):
         self.chamadas.append({"instrucoes": instrucoes, "mensagens": mensagens, "esforco": esforco})
@@ -43,6 +53,7 @@ class IAFalsa:
 def ia(monkeypatch):
     falsa = IAFalsa()
     monkeypatch.setattr(llm, "gerar", falsa)
+    monkeypatch.setattr(llm, "gerar_json", falsa.gerar_json)
     return falsa
 
 

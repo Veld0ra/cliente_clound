@@ -65,7 +65,9 @@ CREATE TABLE IF NOT EXISTS sessoes (
     -- 'sair', 'trocar_usuario' ou 'inatividade'
     motivo_encerramento TEXT,
     -- já gerou resumo do diário e atualizou o perfil
-    processada       BOOLEAN     NOT NULL DEFAULT false
+    processada       BOOLEAN     NOT NULL DEFAULT false,
+    -- tentativas de processamento que falharam (desiste depois de algumas)
+    tentativas       INTEGER     NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS sessoes_abertas
