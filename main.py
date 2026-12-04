@@ -24,6 +24,7 @@ from pydantic import BaseModel, StringConstraints, model_validator
 
 import config
 import db
+import humor
 import llm
 import memoria
 from processamento import processador
@@ -201,7 +202,9 @@ def chat(pedido: PedidoChat):
             raise _nao_encontrada()
         inicio = time.monotonic()
         sessoes.registrar(sessao, "user", texto)
-        resposta = llm.gerar(memoria.montar_instrucoes(sessao), list(sessao.historico))
+        expressao, resposta = humor.separar(
+            llm.conversar(memoria.montar_instrucoes(sessao), list(sessao.historico))
+        )
         sessoes.registrar(sessao, "assistant", resposta)
     finally:
         sessao.trava.release()
@@ -210,7 +213,7 @@ def chat(pedido: PedidoChat):
         "chat sessao=%s tipo=%s historico=%s tempo=%.1fs",
         sessao.curto, sessao.tipo, len(sessao.historico), time.monotonic() - inicio,
     )
-    return {"resposta": resposta, "encerrada": False}
+    return {"resposta": resposta, "humor": expressao, "encerrada": False}
 
 
 class PedidoEncerrar(BaseModel):

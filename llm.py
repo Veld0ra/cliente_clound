@@ -11,8 +11,12 @@ import openai
 from openai import OpenAI
 
 import config
+import semap
 
 log = logging.getLogger("sema.llm")
+
+# Quantas vezes a IA pode pedir buscas antes de ser obrigada a responder.
+MAX_RODADAS = 4
 
 _cliente: OpenAI | None = None
 
@@ -33,9 +37,9 @@ def _cli() -> OpenAI:
     return _cliente
 
 
-def _chamar(instrucoes: str, mensagens, esforco: str | None, **extra) -> str:
+def _criar(instrucoes: str, mensagens, esforco: str | None, **extra):
     try:
-        resposta = _cli().responses.create(
+        return _cli().responses.create(
             model=config.MODELO,
             instructions=instrucoes,
             input=mensagens,
@@ -60,6 +64,8 @@ def _chamar(instrucoes: str, mensagens, esforco: str | None, **extra) -> str:
         log.warning("OpenAI: erro HTTP %s", e.status_code)
         raise ErroIA(502, "A IA respondeu com erro. Tente de novo.") from None
 
+
+def _texto(resposta) -> str:
     texto = (resposta.output_text or "").strip()
     if not texto:
         log.warning("OpenAI: resposta sem texto (status=%s)", getattr(resposta, "status", "?"))
@@ -67,20 +73,47 @@ def _chamar(instrucoes: str, mensagens, esforco: str | None, **extra) -> str:
     return texto
 
 
-def gerar(instrucoes: str, mensagens: list[dict], esforco: str | None = None) -> str:
-    """Resposta da SEMA na conversa. Lança ErroIA se algo der errado."""
-    return _chamar(instrucoes, mensagens, esforco)
+def conversar(instrucoes: str, mensagens: list[dict], esforco: str | None = None) -> str:
+    """Resposta da SEMA na conversa, com as buscas do SEMAP à disposição da IA.
+
+    Enquanto a IA pedir buscas, roda cada uma, devolve o resultado e chama de
+    novo. Lança ErroIA se algo der errado.
+    """
+    instrucoes = f"{instrucoes}\n\n{semap.INSTRUCOES.strip()}"
+    entrada = list(mensagens)
+    for rodada in range(MAX_RODADAS + 1):
+        resposta = _criar(
+            instrucoes,
+            entrada,
+            esforco,
+            tools=semap.FERRAMENTAS,
+            tool_choice="none" if rodada == MAX_RODADAS else "auto",
+            # Com store=False, o raciocínio precisa voltar junto na chamada seguinte.
+            include=["reasoning.encrypted_content"],
+        )
+        pedidos = [item for item in resposta.output if item.type == "function_call"]
+        if not pedidos:
+            break
+        entrada += resposta.output
+        for pedido in pedidos:
+            log.info("SEMAP: %s", pedido.name)
+            entrada.append({
+                "type": "function_call_output",
+                "call_id": pedido.call_id,
+                "output": semap.executar(pedido.name, pedido.arguments),
+            })
+    return _texto(resposta)
 
 
 def gerar_json(instrucoes: str, texto: str, nome: str, schema: dict,
                esforco: str | None = None) -> dict:
     """Resposta em JSON que segue o schema (Structured Outputs)."""
-    bruto = _chamar(
+    bruto = _texto(_criar(
         instrucoes,
         [{"role": "user", "content": texto}],
         esforco,
         text={"format": {"type": "json_schema", "name": nome, "schema": schema, "strict": True}},
-    )
+    ))
     try:
         return json.loads(bruto)
     except json.JSONDecodeError:

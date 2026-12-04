@@ -52,7 +52,7 @@ class IAFalsa:
 @pytest.fixture
 def ia(monkeypatch):
     falsa = IAFalsa()
-    monkeypatch.setattr(llm, "gerar", falsa)
+    monkeypatch.setattr(llm, "conversar", falsa)
     monkeypatch.setattr(llm, "gerar_json", falsa.gerar_json)
     return falsa
 

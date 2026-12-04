@@ -120,9 +120,10 @@ class Api:
         corpo = {"visitante": True} if usuario_id is None else {"usuario_id": usuario_id}
         return self.pedir("POST", "/sessoes", corpo, timeout=30)
 
-    def falar(self, session_id: str, texto: str) -> str:
+    def falar(self, session_id: str, texto: str) -> tuple[str, str]:
+        """Devolve (resposta, humor)."""
         r = self.pedir("POST", "/chat", {"session_id": session_id, "texto": texto}, timeout=120)
-        return r["resposta"]
+        return r["resposta"], r.get("humor", "deboche")
 
     def encerrar(self, session_id: str, motivo: str = "sair") -> None:
         self.pedir("POST", f"/sessoes/{session_id}/encerrar", {"motivo": motivo},

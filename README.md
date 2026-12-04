@@ -82,6 +82,8 @@ Em **Environment → Environment Variables**, crie:
 | `DATABASE_URL` | A connection string do Neon (passo 1) |
 | `DATABASE_URL_UNPOOLED` | Opcional: a string sem pooling (passo 1) |
 | `SEMA_API_KEY` | Uma senha longa e aleatória, que a Raspberry vai usar |
+| `SEMAP_SUPABASE_URL` | Endereço do Supabase do SEMAP (guia do SENAI) |
+| `SEMAP_SUPABASE_KEY` | Chave pública de visitante do SEMAP (anon/publishable) |
 | `PYTHON_VERSION` | `3.12.8` (opcional; precisa ser 3.10 ou mais novo) |
 
 Para gerar a `SEMA_API_KEY` (no PowerShell, no terminal da Raspberry ou em qualquer lugar com Python):
@@ -208,7 +210,7 @@ Todas as rotas, menos `GET /`, exigem o header `X-API-Key`.
 | `GET /usuarios` | — | `[{"id", "nome", "pronome"}]` |
 | `POST /usuarios` | `{"nome", "pronome", "memoria"}` | 201 com o usuário; 409 se o nome já existe |
 | `POST /sessoes` | `{"usuario_id": 1}` ou `{"visitante": true}` | 201 `{"session_id", ...}` |
-| `POST /chat` | `{"session_id", "texto"}` | `{"resposta", "encerrada"}` |
+| `POST /chat` | `{"session_id", "texto"}` | `{"resposta", "humor", "encerrada"}` |
 | `POST /sessoes/{id}/encerrar` | `{"motivo": "sair" \| "trocar_usuario"}` | `{"status"}` |
 
 Erros: `401` chave errada, `404` sessão/usuário inexistente (ou sessão expirada), `409` conflito,
@@ -247,7 +249,9 @@ TEST_DATABASE_URL=postgresql://... pytest
 | `memoria.py` | Monta o contexto (perfil, resumos, data e hora) |
 | `processamento.py` | Resumo do diário e fatos do perfil ao fim da sessão |
 | `sessoes.py` | Sessões por `session_id` |
-| `llm.py` | Chamadas à OpenAI |
+| `llm.py` | Chamadas à OpenAI (e o loop das buscas) |
+| `humor.py` | Expressão do rosto da SEMA em cada resposta |
+| `semap.py` | Buscas no SEMAP: salas, professores, setores e blocos do SENAI |
 | `db.py` | Pool de conexões |
 | `config.py` | Variáveis de ambiente |
 | `seguranca.py` | Validação do `X-API-Key` |

@@ -1,167 +1,357 @@
-"""Aparência do cliente: cores ANSI, símbolos, indicador de espera e textos.
+"""Aparência do cliente, toda em azul e em tela cheia.
 
-Só biblioteca padrão. No console puro da Raspberry (TERM=linux, sem
-interface gráfica) a fonte não tem todos os símbolos Unicode, então usa
-versões ASCII. Defina NO_COLOR=1 para desligar as cores.
+* Tela inicial ("holograma"): logo, menu e sugestões de perguntas.
+* Conversa: o rosto da SEMA em cima, que muda de expressão, e o quadro embaixo.
+
+Só biblioteca padrão. As figuras são espaços com cor de fundo, que funcionam
+em qualquer fonte, inclusive no console puro da Raspberry (TERM=linux).
 """
 
 from __future__ import annotations
 
-import itertools
 import os
+import re
 import shutil
+import subprocess
 import sys
 import textwrap
 import threading
 import time
+from pathlib import Path
 
-COR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
-CONSOLE_PURO = os.environ.get("TERM", "") in ("linux", "vt100", "vt220")
+CONSOLE = os.environ.get("TERM") == "linux"
 
+# Do mais escuro (0, o fundo) ao branco (7).
+AZUIS = ("020817", "0d2f78", "1452cc", "1f74f5", "419dff", "7cc8ff", "b8e6ff", "ffffff")
 
-def _c(codigo: str):
-    return (lambda t: f"\033[{codigo}m{t}\033[0m") if COR else (lambda t: t)
+SUGESTOES = ("Salas do SENAI", "Professores", "Horários", "Arduino e CLP", "Sensores", "Robótica")
 
+# Cada letra do logo, em "pixels".
+LETRAS = {
+    "S": ("11111", "10000", "11111", "00001", "11111"),
+    "E": ("11111", "10000", "11110", "10000", "11111"),
+    "M": ("10001", "11011", "10101", "10001", "10001"),
+    "A": ("01110", "10001", "11111", "10001", "10001"),
+}
 
-negrito = _c("1")
-fraco = _c("2")
-ciano = _c("1;36")
-verde = _c("1;32")
-amarelo = _c("1;33")
-vermelho = _c("1;31")
-magenta = _c("1;35")
-azul = _c("1;34")
-
-if CONSOLE_PURO:
-    OK, ERRO, AVISO, SETA, PONTO = "+", "x", "!", ">", "-"
-    QUADROS = ["[    ]", "[=   ]", "[==  ]", "[=== ]", "[ ===]", "[  ==]", "[   =]"]
-else:
-    OK, ERRO, AVISO, SETA, PONTO = "✓", "✗", "!", "›", "·"
-    QUADROS = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-
-LOGO = r"""
-   ____  _____ __  __    _
-  / ___|| ____|  \/  |  / \
-  \___ \|  _| | |\/| | / _ \
-   ___) | |___| |  | |/ ___ \
-  |____/|_____|_|  |_/_/   \_\
-"""
-
-
-def largura() -> int:
-    return max(40, min(shutil.get_terminal_size((80, 24)).columns, 100))
-
-
-def limpar() -> None:
-    if sys.stdout.isatty():
-        sys.stdout.write("\033[2J\033[H")
-        sys.stdout.flush()
-
-
-def linha() -> None:
-    print(fraco(("-" if CONSOLE_PURO else "─") * (largura() - 2)))
-
-
-def titulo(texto: str) -> None:
-    print()
-    print(negrito(texto.upper()))
-    linha()
+# ----------------------------------------------------------------------
+# Rosto: "#" olho, "o" pupila, "=" sobrancelha, "m" boca
+# ----------------------------------------------------------------------
+OLHOS = {
+    "aberto": ("       ", " ##### ", "###oo##", "###oo##", " ##### "),
+    "meio": (" ======", "       ", "#######", "###oo##", " ##### "),
+    "feliz": ("       ", "  ###  ", " ## ## ", "##   ##", "       "),
+    "fechado": ("       ", "       ", "       ", "#######", "       "),
+    "grande": ("       ", "#######", "##ooo##", "##ooo##", "#######"),
+    "cima": ("       ", " ##oo# ", "###oo##", "#######", " ##### "),
+    "bravo": ("===    ", "  ==== ", "####   ", "###oo##", " ##### "),
+    "triste": ("    ===", " ====  ", "   ####", "##oo###", " ##### "),
+}
+BOCAS = {
+    "reta": ("          ", " mmmmmmmm "),
+    "deboche": ("      mm  ", " mmmmm    "),
+    "riso": ("mmmmmmmmmm", "  mmmmmm  "),
+    "triste": ("  mmmmmm  ", "mm      mm"),
+    "redonda": ("   mmmm   ", "   mmmm   "),
+    "falando": ("  mmmmmm  ", "  mmmmmm  "),
+}
+# humor: (olho esquerdo, olho direito, boca)
+ROSTOS = {
+    "neutra": ("aberto", "aberto", "reta"),
+    "deboche": ("aberto", "meio", "deboche"),
+    "riso": ("feliz", "feliz", "riso"),
+    "brava": ("bravo", "bravo", "reta"),
+    "triste": ("triste", "triste", "triste"),
+    "surpresa": ("grande", "grande", "redonda"),
+    "pensando": ("cima", "cima", "reta"),
+    "piscando": ("fechado", "fechado", "reta"),
+}
+COR_PIXEL = {"#": 4, "o": 7, "=": 3, "m": 5}
 
 
-def logo() -> None:
-    print(ciano(LOGO))
+def desenho_rosto(humor: str, falando: bool = False) -> list[str]:
+    """As 7 linhas do rosto, com 26 pixels de largura."""
+    esq, dire, boca = ROSTOS.get(humor, ROSTOS["neutra"])
+    olho_dir = OLHOS[dire]
+    if dire in ("bravo", "triste"):  # o lado direito é espelhado
+        olho_dir = tuple(l[::-1] for l in olho_dir)
+    linhas = [f"  {a}        {b}  " for a, b in zip(OLHOS[esq], olho_dir)]
+    linhas += [f"        {b}        " for b in BOCAS["falando" if falando else boca]]
+    return linhas
 
 
-def ok(texto: str) -> None:
-    print(f"  {verde(OK)} {texto}")
+# ----------------------------------------------------------------------
+# Terminal: letra, cores e posição
+# ----------------------------------------------------------------------
+def _aumentar_letra() -> None:
+    """Na tela ligada à Raspberry, usa a maior letra que deixa ~72 colunas.
 
-
-def aviso(texto: str) -> None:
-    print(f"  {amarelo(AVISO)} {texto}")
-
-
-def erro(texto: str) -> None:
-    print(f"  {vermelho(ERRO)} {texto}")
-
-
-def info(texto: str) -> None:
-    print(f"  {fraco(texto)}")
-
-
-def opcao(tecla: str, texto: str, detalhe: str = "") -> None:
-    extra = f"  {fraco(detalhe)}" if detalhe else ""
-    print(f"  {ciano('[' + tecla + ']')} {texto}{extra}")
-
-
-def fala_sema(texto: str) -> None:
-    """Mostra a resposta da SEMA quebrada na largura da tela."""
-    rotulo = "SEMA " + SETA + " "
-    recuo = " " * len(rotulo)
-    paragrafos = texto.strip().split("\n")
-    saida = []
-    for i, p in enumerate(paragrafos):
-        if not p.strip():
-            saida.append("")
+    Só vale no console (TERM=linux); pelo ssh quem manda é o outro computador.
+    """
+    if not shutil.which("setfont"):
+        return
+    try:
+        tela = int(Path("/sys/class/graphics/fb0/virtual_size").read_text().split(",")[0])
+    except (OSError, ValueError):
+        tela = 1280
+    fontes = [(16, "32x16"), (14, "28x14"), (12, "24x12"), (10, "20x10"), (8, "16")]
+    # "-d" dobra a fonte; em sistemas sem essa opção o setfont falha e segue a lista.
+    opcoes = [(l * 2, ["-d"], n) for l, n in fontes] + [(l, [], n) for l, n in fontes]
+    for larg, extra, nome in opcoes:
+        if tela // larg < 72:
             continue
-        linhas = textwrap.wrap(p, width=largura() - len(rotulo) - 1) or [""]
-        saida.extend(linhas)
-    print()
-    for i, l in enumerate(saida):
-        prefixo = magenta(rotulo) if i == 0 else recuo
-        print(prefixo + l)
-    print()
+        r = subprocess.run(["setfont", *extra, f"Lat15-TerminusBold{nome}"], capture_output=True)
+        if r.returncode == 0:
+            return
 
 
-def prompt_usuario() -> str:
-    # Sequências \001 \002 avisam o readline que as cores não ocupam espaço.
-    if COR:
-        return "\001\033[1;32m\002você " + SETA + "\001\033[0m\002 "
-    return "você " + SETA + " "
+def tamanho() -> tuple[int, int]:
+    """(colunas, linhas)"""
+    t = shutil.get_terminal_size((80, 24))
+    return max(30, t.columns), max(14, t.lines)
 
 
-def perguntar(texto: str) -> str:
-    rotulo = f"  {texto} " if not COR else f"  \001\033[1m\002{texto}\001\033[0m\002 "
-    return input(rotulo).strip()
+def cor(letra: int, fundo: int = 0, forte: bool = False) -> str:
+    peso = "1;" if forte else ""
+    if CONSOLE:  # usa a paleta azul definida em iniciar()
+        return f"\033[0;{peso}{30 + letra};{40 + fundo}m"
+    r, g, b = bytes.fromhex(AZUIS[letra])
+    fr, fg, fb = bytes.fromhex(AZUIS[fundo])
+    return f"\033[0;{peso}38;2;{r};{g};{b};48;2;{fr};{fg};{fb}m"
+
+
+def _em(linha: int, coluna: int = 1) -> str:
+    return f"\033[{linha};{coluna}H"
+
+
+def _escrever(*partes: str) -> None:
+    sys.stdout.write("".join(partes))
+    sys.stdout.flush()
+
+
+def _limpar() -> None:
+    _escrever(cor(7), "\033[2J", _em(1))
+
+
+def iniciar() -> None:
+    if CONSOLE:
+        _aumentar_letra()
+        # Troca as 16 cores do console pelos tons de azul.
+        _escrever(*(f"\033]P{i:x}{AZUIS[i % 8]}" for i in range(16)))
+    _limpar()
+
+
+def restaurar() -> None:
+    """Devolve o terminal ao normal, com as cores de antes."""
+    _escrever("\033]R" if CONSOLE else "", "\033[0m\033[2J\033[H\033[?25h")
+
+
+def _so_texto(texto: str) -> str:
+    """Tira emojis e símbolos que desalinham ou não existem na fonte."""
+    texto = texto.translate({0x2014: "-", 0x2013: "-", 0x2026: "...", 0x2018: "'",
+                             0x2019: "'", 0x201C: '"', 0x201D: '"', 0x2022: "-", 0x2192: ">"})
+    return "".join(c for c in texto if c == "\n" or " " <= c < "ɐ")
+
+
+# ----------------------------------------------------------------------
+# Peças das telas
+# ----------------------------------------------------------------------
+def _pixels(linha: str, px: int, cores) -> str:
+    """Linha de pixels (espaço = vazio) no centro da tela, de ponta a ponta."""
+    colunas, _ = tamanho()
+    margem = " " * max(0, (colunas - len(linha) * px) // 2)
+    corpo = "".join(cor(7, 0 if p == " " else cores(p)) + " " * px for p in linha)
+    return cor(7) + margem + corpo + cor(7)
+
+
+def _caixa(topo: int, esq: int, altura: int, larg: int, tom: int, nome: str = "") -> None:
+    titulo = f" {nome} " if nome else ""
+    partes = [_em(topo, esq), cor(tom), "┌─", cor(7, 0, True), titulo, cor(tom),
+              "─" * (larg - 3 - len(titulo)), "┐"]
+    for i in range(1, altura - 1):
+        partes += [_em(topo + i, esq), "│", " " * (larg - 2), "│"]
+    partes += [_em(topo + altura - 1, esq), "└" + "─" * (larg - 2) + "┘"]
+    _escrever(*partes)
+
+
+def ler(rotulo: str = ">") -> str:
+    """Lê uma linha na caixa de baixo."""
+    colunas, linhas = tamanho()
+    _caixa(linhas - 2, 1, 3, colunas, 4)
+    _escrever(_em(linhas - 1), "\033[?25h")
+    # \001 e \002 avisam o readline que as cores não ocupam espaço.
+    return input(f"\001{cor(4)}\002│ \001{cor(5, 0, True)}\002{rotulo} \001{cor(7, 0, True)}\002").strip()
+
+
+def tela_inicial(titulo: str, itens=(), aviso: str = "") -> None:
+    """Holograma: logo em degradê, menu e sugestões de perguntas."""
+    _limpar()
+    colunas, linhas = tamanho()
+    base = len("SEMA") * 5 + 3
+    for px, py in ((4, 2), (2, 1), (1, 1)):
+        if base * px + 2 <= colunas and 5 * py <= linhas // 3:
+            break
+    y = 2
+    for i in range(5):
+        pixels = "0".join(LETRAS[letra][i] for letra in "SEMA").replace("0", " ")
+        for _ in range(py):
+            _escrever(_em(y), _pixels(pixels, px, lambda p: 6 - i))
+            y += 1
+    y += 1
+
+    altura = linhas - 2 - y
+    lateral = 22 if colunas >= 70 else 0
+    larg = colunas - lateral - (1 if lateral else 0)
+    _caixa(y, 1, altura, larg, 4, titulo)
+    if lateral:
+        _caixa(y, larg + 2, altura, lateral, 2, "PERGUNTE SOBRE")
+        for i, s in enumerate(SUGESTOES[: altura - 3]):
+            _escrever(_em(y + 2 + i, larg + 4), cor(5), "· ", s)
+
+    # Listas compridas (muitos usuários) ocupam até 3 colunas.
+    cabem = max(1, altura - (4 if aviso else 3))
+    grupos = min(3, max(1, -(-len(itens) // cabem)))
+    largo = (larg - 4) // grupos
+    for i, (tecla, texto) in enumerate(itens[: cabem * grupos]):
+        marca = f" {tecla} " if tecla else ""
+        texto = _so_texto(texto)[: max(1, largo - len(marca) - 2)]
+        _escrever(_em(y + 2 + i % cabem if altura > 4 else y + 1 + i % cabem,
+                      3 + (i // cabem) * largo),
+                  cor(7, 2, True), marca, cor(7, 0, True), " " if marca else "", texto)
+    if aviso:
+        _escrever(_em(y + altura - 2, 3), cor(5), _so_texto(aviso)[: larg - 4])
+
+
+# ----------------------------------------------------------------------
+# Conversa
+# ----------------------------------------------------------------------
+class TelaConversa:
+    def __init__(self, nome: str):
+        self.nome = nome
+        self.humor = "neutra"
+        self.falas: list[tuple[str, str]] = []
+
+    def _medidas(self):
+        colunas, linhas = tamanho()
+        px, py = (4, 2) if colunas >= 106 and linhas >= 34 else (2, 1) if colunas >= 54 else (1, 1)
+        topo_caixa = 7 * py + (2 if linhas >= 20 else 1)
+        return colunas, linhas, px, py, topo_caixa
+
+    def rosto(self, humor: str | None = None, falando: bool = False) -> None:
+        colunas, linhas, px, py, topo = self._medidas()
+        y = topo - 7 * py
+        partes = []
+        for linha in desenho_rosto(humor or self.humor, falando):
+            for _ in range(py):
+                partes += [_em(y), _pixels(linha, px, COR_PIXEL.get)]
+                y += 1
+        _escrever(*partes)
+
+    def texto(self) -> None:
+        """Preenche o quadro com as últimas falas."""
+        colunas, linhas, _, _, topo = self._medidas()
+        larg, altura = colunas - 4, linhas - 4 - topo
+        saida: list[tuple[str, str, int, bool]] = []
+        for quem, fala in self.falas:
+            if quem == "VOCÊ" and saida:
+                saida.append(("", "", 7, False))
+            tom, forte = {"SEMA": (7, True), "VOCÊ": (6, False)}.get(quem, (5, False))
+            recuo = 6 if quem else 0
+            pedacos = [l for p in fala.split("\n") for l in (textwrap.wrap(p, larg - recuo) or [""])]
+            for i, l in enumerate(pedacos):
+                saida.append(((quem if i == 0 else "").ljust(recuo), l, tom, forte))
+        saida = saida[-altura:]
+        partes = []
+        for i in range(altura):
+            rotulo, l, tom, forte = saida[i] if i < len(saida) else ("", "", 7, False)
+            partes += [_em(topo + 1 + i, 3), cor(4 if rotulo.startswith("SEMA") else 5, 0, True), rotulo,
+                       cor(tom, 0, forte), l.ljust(larg - len(rotulo))]
+        _escrever(*partes)
+
+    def desenhar(self) -> None:
+        _limpar()
+        colunas, linhas, _, _, topo = self._medidas()
+        self.rosto()
+        _caixa(topo, 1, linhas - 2 - topo, colunas, 4, _so_texto(self.nome)[: colunas - 8])
+        _caixa(linhas - 2, 1, 3, colunas, 4)
+        self.texto()
+
+    def dizer(self, quem: str, texto: str) -> None:
+        self.falas = self.falas[-40:] + [(quem, _so_texto(texto))]
+
+    def falar(self, texto: str, humor: str) -> None:
+        """A SEMA responde palavra por palavra, mexendo a boca."""
+        self.humor = humor if humor in ROSTOS else "neutra"
+        self.dizer("SEMA", "")
+        _escrever("\033[?25l")
+        dito = ""
+        for i, palavra in enumerate(re.findall(r"\s*\S+", _so_texto(texto))):
+            dito += palavra
+            self.falas[-1] = ("SEMA", dito.strip())
+            self.rosto(falando=i % 2 == 0)
+            self.texto()
+            time.sleep(0.11)
+        self.rosto()
+
+    def pensando(self) -> "Esperando":
+        def quadro(i: int, mensagem: str) -> None:
+            self.rosto("piscando" if i % 10 == 9 else "pensando")
+            self.falas[-1] = ("SEMA", mensagem or "." * (i % 4))
+            self.texto()
+
+        self.dizer("SEMA", "")
+        return Esperando(quadro=quadro, ao_fim=self.falas.pop)
 
 
 class Esperando:
-    """Indicador animado enquanto espera o servidor.
+    """Animação enquanto espera o servidor.
 
-    with Esperando("SEMA está pensando") as e:
+    with Esperando("Conectando") as e:
         ...
         e.mensagem = "outra coisa"   # pode trocar o texto no meio
     """
 
-    def __init__(self, mensagem: str):
+    atual: "Esperando | None" = None
+
+    def __init__(self, mensagem: str = "", quadro=None, ao_fim=None):
         self.mensagem = mensagem
+        self._quadro = quadro or self._na_caixa
+        self._ao_fim = ao_fim
         self._parar = threading.Event()
         self._thread = threading.Thread(target=self._girar, daemon=True)
-        self._animado = sys.stdout.isatty()
 
     def __enter__(self):
-        if self._animado:
-            sys.stdout.write("\033[?25l")  # esconde o cursor
-            self._thread.start()
-        else:
-            print(f"  {self.mensagem}...")
+        Esperando.atual = self
+        _escrever("\033[?25l")  # esconde o cursor
+        self._thread.start()
         return self
 
     def __exit__(self, *exc):
-        if self._animado:
-            self._parar.set()
-            self._thread.join()
-            sys.stdout.write("\r\033[2K\033[?25h")
-            sys.stdout.flush()
+        self._parar.set()
+        self._thread.join()
+        Esperando.atual = None
+        if self._ao_fim:
+            self._ao_fim()
+        _escrever("\033[?25h")
         return False
 
+    @staticmethod
+    def _na_caixa(i: int, mensagem: str) -> None:
+        colunas, linhas = tamanho()
+        if i == 0:
+            _caixa(linhas - 2, 1, 3, colunas, 4)
+        texto = (mensagem + "." * (i % 4))[: colunas - 4]
+        _escrever(_em(linhas - 1, 3), cor(5, 0, True), texto.ljust(colunas - 4))
+
     def _girar(self):
-        inicio = time.monotonic()
-        for quadro in itertools.cycle(QUADROS):
-            if self._parar.is_set():
-                break
-            segundos = int(time.monotonic() - inicio)
-            tempo = f" {fraco(str(segundos) + 's')}" if segundos >= 3 else ""
-            texto = f"\r\033[2K  {ciano(quadro)} {self.mensagem}{tempo}"
-            sys.stdout.write(texto)
-            sys.stdout.flush()
-            self._parar.wait(0.12)
+        i = 0
+        while not self._parar.is_set():
+            self._quadro(i, self.mensagem)
+            i += 1
+            self._parar.wait(0.3)
+
+
+def recado(texto: str) -> None:
+    """Troca o texto da animação que está na tela."""
+    if Esperando.atual:
+        Esperando.atual.mensagem = texto

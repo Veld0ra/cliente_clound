@@ -17,7 +17,10 @@ from datetime import datetime
 from pathlib import Path
 
 try:
-    import readline  # noqa: F401  (setas e histórico no input)
+    import readline  # setas e histórico no input
+
+    # Texto comprido rola dentro da caixa em vez de quebrar a tela.
+    readline.parse_and_bind("set horizontal-scroll-mode on")
 except ImportError:
     pass
 
@@ -50,17 +53,15 @@ def saudacao() -> str:
     return "Bom dia" if 5 <= h < 12 else "Boa tarde" if 12 <= h < 18 else "Boa noite"
 
 
-def ler(texto: str) -> str:
+def ler() -> str:
     try:
-        return t.perguntar(texto)
+        return t.ler()
     except EOFError:
         raise Sair from None
 
 
 def avisar_repeticao(tentativa: int, espera: int, motivo: str) -> None:
-    # Limpa a linha do indicador de espera antes de escrever.
-    sys.stdout.write("\r\033[2K" if t.COR else "\n")
-    t.aviso(f"{motivo} Tentando de novo em {espera}s (tentativa {tentativa + 1}).")
+    t.recado(f"Tentando de novo em {espera}s (tentativa {tentativa + 1})")
 
 
 def carregar_config() -> tuple[str, str]:
@@ -68,9 +69,8 @@ def carregar_config() -> tuple[str, str]:
     url = os.environ.get("SEMA_URL") or env.get("SEMA_URL", "")
     chave = os.environ.get("SEMA_API_KEY") or env.get("SEMA_API_KEY", "")
     if not url or not chave:
-        t.erro("Configuração incompleta.")
-        t.info(f"Preencha SEMA_URL e SEMA_API_KEY em {ARQ_ENV}")
-        t.info(f"Por exemplo:  nano {ARQ_ENV}")
+        print(f"Configuração incompleta. Preencha SEMA_URL e SEMA_API_KEY em {ARQ_ENV}")
+        print(f"Por exemplo:  nano {ARQ_ENV}")
         sys.exit(2)
     return url, chave
 
@@ -79,120 +79,97 @@ def carregar_config() -> tuple[str, str]:
 # Telas
 # ----------------------------------------------------------------------
 def tela_boot(api: Api) -> None:
-    t.limpar()
-    t.logo()
-    momento = agora()
-    t.info(f"{momento:%d/%m/%Y}  {t.PONTO}  {momento:%H:%M}")
-    print()
-    t.ok("Núcleo carregado")
-
-    with t.Esperando("Conectando ao servidor") as e:
+    t.iniciar()
+    t.tela_inicial("BOAS-VINDAS")
+    with t.Esperando("Conectando") as e:
         # Se demorar, é o Render acordando: avisa em vez de parecer travado.
         trocar = threading.Timer(
-            4, lambda: setattr(
-                e, "mensagem",
-                "Acordando o servidor (o Render grátis dorme quando ninguém usa; leva até 1 min)",
-            ),
+            4, lambda: setattr(e, "mensagem", "Acordando a SEMA (pode levar até 1 minuto)")
         )
         trocar.start()
         try:
             api.acordar()
         finally:
             trocar.cancel()
-    t.ok("Conexão estabelecida")
 
 
-def escolher_conhecido(api: Api) -> dict | None:
+def escolher_conhecido(api: Api) -> dict | str:
+    """Devolve o usuário escolhido ou um aviso para o menu ("" = voltou)."""
     with t.Esperando("Buscando usuários"):
         usuarios = api.usuarios()
     if not usuarios:
-        t.aviso("Ninguém cadastrado ainda. Use a opção 2 para cadastrar.")
-        return None
+        return "Ninguém cadastrado ainda. Use a opção 2."
 
-    t.titulo("Quem é você?")
-    for i, u in enumerate(usuarios, 1):
-        pron = f"({u['pronome']})" if u.get("pronome") else ""
-        t.opcao(str(i), u["nome"], pron)
-    t.opcao("0", "Voltar")
-    print()
-
+    itens = [("0", "Voltar")] + [(str(i), u["nome"]) for i, u in enumerate(usuarios, 1)]
+    aviso = "Digite o número ou o seu nome."
     while True:
-        escolha = ler(t.SETA)
+        t.tela_inicial("QUEM É VOCÊ?", itens, aviso)
+        escolha = ler()
         if escolha in ("", "0"):
-            return None
+            return ""
         if escolha.isdigit() and 1 <= int(escolha) <= len(usuarios):
             return usuarios[int(escolha) - 1]
         por_nome = [u for u in usuarios if u["nome"].lower() == escolha.lower()]
         if por_nome:
             return por_nome[0]
-        t.erro("Não achei. Digite o número da lista.")
+        aviso = "Não achei. Digite o número da lista ou o nome."
 
 
-def cadastrar(api: Api) -> dict | None:
-    t.titulo("Novo usuário")
-    t.info("Deixe o nome vazio para voltar.")
-    print()
+def cadastrar(api: Api) -> dict | str:
+    """Devolve o usuário criado ou um aviso para o menu ("" = voltou)."""
+    aviso = "Deixe vazio para voltar."
     while True:
-        nome = ler("Nome:")
+        t.tela_inicial("NOVO USUÁRIO", [("1", "Qual é o seu nome?")], aviso)
+        nome = ler()
         if not nome:
-            return None
-        if len(nome) > 60:
-            t.erro("Nome longo demais (máximo 60 letras).")
-            continue
-        break
-    pronome = ler("Pronome (ex.: ela, ele, elu; opcional):")[:30]
-    print()
-    t.info("Conte um pouco sobre você: o que estuda, do que gosta, o que quiser.")
-    sobre = ler("Sobre você (opcional):")[:1000]
+            return ""
+        if len(nome) <= 60:
+            break
+        aviso = "Nome longo demais (máximo 60 letras)."
+    t.tela_inicial("NOVO USUÁRIO", [("2", "Qual é o seu pronome?")], "Ex.: ela, ele, elu. Opcional.")
+    pronome = ler()[:30]
+    t.tela_inicial("NOVO USUÁRIO", [("3", "Conte um pouco sobre você")],
+                   "O que estuda, do que gosta. Opcional.")
+    sobre = ler()[:1000]
 
     try:
         with t.Esperando("Cadastrando"):
-            usuario = api.cadastrar(nome, pronome, sobre)
+            return api.cadastrar(nome, pronome, sobre)
     except ErroAPI as e:
         if e.status == 409:
-            t.erro(e.mensagem + " Escolha 'Usuário conhecido' ou use outro nome.")
-            return None
+            return e.mensagem
         raise
-    t.ok(f"{usuario['nome']} cadastrado(a).")
-    return usuario
 
 
 def menu_inicial(api: Api) -> dict | None:
     """Devolve o usuário escolhido ou None para visitante."""
+    aviso = ""
     while True:
-        t.titulo("Usuário")
-        t.opcao("1", "Usuário conhecido")
-        t.opcao("2", "Cadastrar novo usuário")
-        t.opcao("3", "Modo visitante", "nada é guardado")
-        t.opcao("0", "Sair")
-        print()
-        escolha = ler(t.SETA)
-
+        t.tela_inicial("MENU", [
+            ("1", "Usuário conhecido"),
+            ("2", "Cadastrar novo usuário"),
+            ("3", "Modo visitante"),
+            ("0", "Sair"),
+        ], aviso)
+        escolha = ler()
         if escolha == "1":
-            usuario = escolher_conhecido(api)
-            if usuario:
-                return usuario
+            resultado = escolher_conhecido(api)
         elif escolha == "2":
-            usuario = cadastrar(api)
-            if usuario:
-                return usuario
+            resultado = cadastrar(api)
         elif escolha == "3":
-            print()
-            t.aviso("Modo visitante: a SEMA não vai lembrar desta conversa.")
             return None
         elif escolha == "0":
             raise Sair
         else:
-            t.erro("Opção inválida.")
+            resultado = "Digite 1, 2, 3 ou 0."
+        if isinstance(resultado, dict):
+            return resultado
+        aviso = resultado
 
 
-def ajuda() -> None:
-    print()
-    t.opcao("/voltar", "salva a conversa e volta à tela inicial (ou /trocar)")
-    t.opcao("/sair", "salva a conversa e fecha")
-    t.opcao("/limpar", "limpa a tela")
-    t.opcao("/ajuda", "mostra estes comandos")
-    print()
+AJUDA = """/voltar  salva a conversa e volta à tela inicial
+/sair    salva a conversa e fecha
+/limpar  limpa o quadro"""
 
 
 # ----------------------------------------------------------------------
@@ -203,14 +180,10 @@ class Conversa:
         self.api = api
         self.usuario = usuario
         self.session_id: str | None = None
-
-    @property
-    def nome(self) -> str:
-        return self.usuario["nome"] if self.usuario else "visitante"
+        self.tela = t.TelaConversa(usuario["nome"] if usuario else "Visitante")
 
     def abrir(self) -> None:
-        with t.Esperando("Preparando a conversa"):
-            r = self.api.abrir_sessao(self.usuario["id"] if self.usuario else None)
+        r = self.api.abrir_sessao(self.usuario["id"] if self.usuario else None)
         self.session_id = r["session_id"]
 
     def encerrar(self, motivo: str = "sair") -> None:
@@ -220,42 +193,32 @@ class Conversa:
         try:
             with t.Esperando("Salvando a conversa" if self.usuario else "Encerrando"):
                 self.api.encerrar(sid, motivo)
-            if self.usuario:
-                t.ok("Conversa salva. A SEMA vai lembrar disso.")
         except ErroAPI:
-            if self.usuario:
-                t.aviso("Não consegui avisar o servidor; ele salva sozinho em alguns minutos.")
+            pass  # o servidor encerra e salva sozinho em alguns minutos
 
-    def enviar(self, texto: str) -> str:
-        try:
-            with t.Esperando("SEMA está pensando"):
+    def enviar(self, texto: str) -> tuple[str, str]:
+        with self.tela.pensando():
+            try:
                 return self.api.falar(self.session_id, texto)
-        except ErroAPI as e:
-            if e.status != 404:
-                raise
-        # Sessão expirou (ficou parada) ou o servidor a perdeu: abre outra.
-        t.info("A sessão anterior expirou por inatividade; abrindo uma nova.")
-        self.abrir()
-        with t.Esperando("SEMA está pensando"):
+            except ErroAPI as e:
+                if e.status != 404:
+                    raise
+            # Sessão expirou (ficou parada) ou o servidor a perdeu: abre outra.
+            self.abrir()
             return self.api.falar(self.session_id, texto)
 
     def rodar(self) -> str:
         """Laço da conversa. Devolve 'trocar' ou 'sair'."""
-        self.abrir()
-        t.limpar()
-        t.logo()
-        if self.usuario:
-            print(negrito_nome(f"{saudacao()}, {self.nome}."))
-        else:
-            print(negrito_nome(f"{saudacao()}."))
-        t.info("Digite /ajuda para ver os comandos.")
-        print()
+        with t.Esperando("Preparando a conversa"):
+            self.abrir()
+        nome = f", {self.usuario['nome']}" if self.usuario else ""
+        self.tela.dizer("", f"{saudacao()}{nome}. Digite /ajuda para ver os comandos.")
 
         while True:
+            self.tela.desenhar()
             try:
-                texto = input(t.prompt_usuario()).strip()
+                texto = t.ler()
             except EOFError:
-                print()
                 self.encerrar("sair")
                 return "sair"
             if not texto:
@@ -268,29 +231,25 @@ class Conversa:
             if comando in ("/voltar", "/trocar", "/trocar usuario", "/trocar usuário"):
                 self.encerrar("trocar_usuario")
                 return "trocar"
-            if comando == "/ajuda":
-                ajuda()
-                continue
             if comando == "/limpar":
-                t.limpar()
+                self.tela.falas.clear()
                 continue
             if comando.startswith("/"):
-                t.erro("Comando desconhecido. Digite /ajuda.")
+                self.tela.dizer("", AJUDA if comando == "/ajuda"
+                                else "Comando desconhecido. Digite /ajuda.")
                 continue
 
+            self.tela.dizer("VOCÊ", texto)
+            self.tela.desenhar()
             try:
-                t.fala_sema(self.enviar(texto))
+                self.tela.falar(*self.enviar(texto))
             except SemConexao:
-                t.erro("Sem internet ou servidor fora do ar. Sua mensagem não foi respondida; "
-                       "tente enviar de novo.")
+                self.tela.humor = "triste"
+                self.tela.dizer("", "Fiquei sem conexão. Tente enviar de novo.")
             except ErroAPI as e:
                 if e.status == 401:
                     raise
-                t.erro(e.mensagem)
-
-
-def negrito_nome(texto: str) -> str:
-    return "  " + t.negrito(texto)
+                self.tela.dizer("", e.mensagem)
 
 
 # ----------------------------------------------------------------------
@@ -306,37 +265,30 @@ def principal() -> int:
     signal.signal(signal.SIGTERM, ao_terminar)
     signal.signal(signal.SIGHUP, ao_terminar)
 
+    codigo, fim = 0, "Até mais."
     try:
         tela_boot(api)
         while True:
-            usuario = menu_inicial(api)
-            conversa = Conversa(api, usuario)
+            conversa = Conversa(api, menu_inicial(api))
             if conversa.rodar() == "sair":
-                conversa = None
-                print()
-                t.info("Até mais.")
-                return 0
-            conversa = None
-            t.limpar()
-            t.logo()
+                break
     except (Sair, KeyboardInterrupt):
-        print()
         if conversa:
             conversa.encerrar("sair")
-        t.info("Até mais.")
-        return 0
     except ErroAPI as e:
-        print()
+        codigo = 1
         if e.status == 401:
-            t.erro("O servidor recusou a chave. Confira SEMA_API_KEY em " + str(ARQ_ENV))
+            fim = f"O servidor recusou a chave. Confira SEMA_API_KEY em {ARQ_ENV}"
         elif isinstance(e, SemConexao):
-            t.erro("Não consegui falar com o servidor. Confira a internet e SEMA_URL em "
-                   + str(ARQ_ENV))
+            fim = f"Não consegui falar com o servidor. Confira a internet e SEMA_URL em {ARQ_ENV}"
         else:
-            t.erro(e.mensagem)
+            fim = e.mensagem
         if conversa:
             conversa.encerrar("sair")
-        return 1
+    finally:
+        t.restaurar()
+    print(fim)
+    return codigo
 
 
 if __name__ == "__main__":

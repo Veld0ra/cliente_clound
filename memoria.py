@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 
 import config
+import humor
 from db import conexao
 from instrucoes import INSTRUCOES_SEMA
 
@@ -117,4 +118,5 @@ def montar_instrucoes(sessao) -> str:
         else:
             partes.append("Esta é a primeira conversa registrada com essa pessoa.")
 
+    partes.append(humor.INSTRUCOES)
     return "\n\n".join(partes)

@@ -20,6 +20,11 @@ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 SEMA_API_KEY = os.environ.get("SEMA_API_KEY", "").strip()
 
+# Guia do SENAI (SEMAP): endereço do Supabase e chave pública de visitante
+# (anon/publishable). Sem elas a SEMA funciona, mas não consulta o SEMAP.
+SEMAP_URL = os.environ.get("SEMAP_SUPABASE_URL", "").strip().rstrip("/")
+SEMAP_KEY = os.environ.get("SEMAP_SUPABASE_KEY", "").strip()
+
 MODELO = os.environ.get("SEMA_MODELO", "gpt-5-mini")
 # Esforço de raciocínio do gpt-5-mini: minimal, low, medium ou high.
 # "low" responde rápido e basta para conversa.
