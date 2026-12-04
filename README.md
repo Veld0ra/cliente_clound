@@ -153,7 +153,7 @@ Se aparecer "command not found" logo depois de instalar, saia (`exit`) e entre d
 
 | Comando | O que faz |
 |---|---|
-| `/trocar` | Salva a conversa e volta ao menu de usuários |
+| `/voltar` ou `/trocar` | Salva a conversa e volta à tela inicial (menu de usuários) |
 | `/sair` | Salva a conversa e fecha (`Ctrl+C` e `Ctrl+D` também) |
 | `/limpar` | Limpa a tela |
 | `/ajuda` | Mostra os comandos |

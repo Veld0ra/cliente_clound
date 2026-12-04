@@ -188,7 +188,7 @@ def menu_inicial(api: Api) -> dict | None:
 
 def ajuda() -> None:
     print()
-    t.opcao("/trocar", "salva a conversa e troca de usuário")
+    t.opcao("/voltar", "salva a conversa e volta à tela inicial (ou /trocar)")
     t.opcao("/sair", "salva a conversa e fecha")
     t.opcao("/limpar", "limpa a tela")
     t.opcao("/ajuda", "mostra estes comandos")
@@ -265,7 +265,7 @@ class Conversa:
             if comando in ("/sair", "/exit", "/quit"):
                 self.encerrar("sair")
                 return "sair"
-            if comando in ("/trocar", "/trocar usuario", "/trocar usuário"):
+            if comando in ("/voltar", "/trocar", "/trocar usuario", "/trocar usuário"):
                 self.encerrar("trocar_usuario")
                 return "trocar"
             if comando == "/ajuda":
