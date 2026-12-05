@@ -251,3 +251,46 @@ def circuito(i: int, larg: int, alt: int) -> Grade:
             if tom:
                 ponto(g, cx + x, cy + y, tom)
     return g
+
+
+# ----------------------------------------------------------------------
+# Descanso
+# ----------------------------------------------------------------------
+def dormindo(i: int, larg: int, alt: int) -> Grade:
+    """A SEMA dormindo: o rosto sobe e desce, a bolha enche e esvazia."""
+    g = nova(larg, alt)
+    e = max(1, min(larg // 36, alt // 20))  # tamanho de cada pixel do rosto
+    ar = (1 - math.cos(i / 6)) / 2  # 0 = soltou o ar, 1 = encheu o peito
+    cx = larg // 2 - 3 * e  # um pouco para a esquerda, por causa do zzz
+    y = (alt - ALTURA_GATOS) // 2 - 3 * e - round(ar * e * 1.5)
+
+    for x in (cx - 10 * e, cx + 3 * e):  # olhos fechados
+        for dy, linha in enumerate(("#.....#", "##...##", ".#####.")):
+            for dx, p in enumerate(linha):
+                if p == "#":
+                    bloco(g, x + dx * e, y + dy * e, e, e, 4)
+    for dx, dy, n in ((-2, 6, 1), (-1, 7, 2), (1, 6, 1)):  # boca
+        bloco(g, cx + dx * e, y + dy * e, n * e, e, 5)
+
+    raio = e * (0.8 + 2.2 * ar)
+    bx, by = round(cx + 3 * e + raio), y + 7 * e
+    for py in range(int(by - raio) - 1, int(by + raio) + 2):
+        for px in range(int(bx - raio) - 1, int(bx + raio) + 2):
+            d = math.hypot(px - bx, py - by)
+            if d < raio:
+                ponto(g, px, py, 6 if d > raio - 1.2 else 1)
+    bloco(g, int(bx + raio * 0.3), int(by - raio * 0.5), max(1, e // 2), max(1, e // 2), 7)
+
+    for k in range(2):  # zz
+        f = (i / 60 + k / 2) % 1
+        t = 1 + int(f * e * 0.6)
+        zx, zy = cx + int((11 + 8 * f) * e), int(y - f * (y - 2))
+        for dy, linha in enumerate(LETRAS["Z"]):
+            for dx, p in enumerate(linha):
+                if p == "1":
+                    bloco(g, zx + dx * t, zy + dy * t, t, t, 6 - int(f * 4))
+
+    if alt >= 50:
+        _por(g, _gato_deitado(i), larg // 2 - 27, alt, CINZA)
+        _por(g, _gato_deitado(i + 6), larg // 2 + 5, alt, RAJADO, True)
+    return g

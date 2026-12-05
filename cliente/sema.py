@@ -24,6 +24,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+readline = None
 try:
     import readline  # setas e histórico no input
 
@@ -57,6 +58,13 @@ class Energia(Sair):
     """Fecha o programa e reinicia ou desliga a Raspberry."""
 
 
+class Ocioso(Exception):
+    """Ninguém digitou nada por um tempo."""
+
+
+OCIOSO = 120  # segundos parada até a SEMA dormir
+ACORDADO = 600  # de quanto em quanto tempo chama o servidor, para ele não dormir
+
 # O que a pessoa digita: (ação do systemctl, aviso)
 ENERGIA = {"reboot": ("reboot", "Reiniciando..."), "desligar": ("poweroff", "Desligando...")}
 
@@ -73,18 +81,49 @@ def saudacao() -> str:
     return "Bom dia" if 5 <= h < 12 else "Boa tarde" if 12 <= h < 18 else "Boa noite"
 
 
-def ler(animacao=None) -> str:
+def vigiar(segundos: int) -> None:
+    """Levanta Ocioso se ninguém digitar por esse tempo. 0 desliga."""
+    if not hasattr(signal, "alarm") or not sys.stdin.isatty():
+        return
+    digitado = lambda: readline.get_line_buffer() if readline else ""
+    antes = ""
+
+    def conferir(*_):
+        nonlocal antes
+        if digitado() == antes:
+            raise Ocioso
+        antes = digitado()
+        signal.alarm(segundos)
+
+    if segundos:
+        signal.signal(signal.SIGALRM, conferir)
+    signal.alarm(segundos)
+
+
+def ler(animacao=None, limite: int = OCIOSO) -> str:
+    vigiar(limite)
     try:
         texto = t.ler(animacao)
     except EOFError:
         if SECRETO and sys.stdin.isatty():  # Ctrl+D não fecha o modo exposição
             return ""
         raise Sair from None
+    finally:
+        vigiar(0)
     if SECRETO and texto.lower() == SECRETO:
         raise Sair
     if texto.lower().lstrip("/") in ENERGIA:
         raise Energia(texto.lower().lstrip("/"))
     return texto
+
+
+def manter_acordado(api: Api) -> None:
+    while True:
+        time.sleep(ACORDADO)
+        try:
+            api.acordar(limite=60)
+        except ErroAPI:
+            pass
 
 
 def avisar_repeticao(tentativa: int, espera: int, motivo: str) -> None:
@@ -349,6 +388,7 @@ def principal() -> int:
     url, chave = carregar_config()
     api = Api(url, chave)
     api.ao_repetir = avisar_repeticao
+    threading.Thread(target=manter_acordado, args=(api,), daemon=True).start()
     conversa: Conversa | None = None
 
     # systemd manda SIGTERM ao desligar: salva a conversa antes de sair.
@@ -367,14 +407,22 @@ def principal() -> int:
             try:
                 tela_boot(api)
                 while True:
-                    conversa = Conversa(api, menu_inicial(api))
-                    if conversa.rodar() == "sair" and not SECRETO:
-                        raise Sair
+                    try:
+                        conversa = Conversa(api, menu_inicial(api))
+                        if conversa.rodar() == "sair" and not SECRETO:
+                            raise Sair
+                    except Ocioso:
+                        if conversa:
+                            conversa.encerrar("sair")
+                        t.dormir()
             except ErroAPI as e:
                 if conversa:
                     conversa.encerrar("sair")
                 if SECRETO:
-                    ler(t.tela_inicial("SEM CONEXÃO", [("Enter", "Tentar de novo")], e.mensagem))
+                    try:
+                        ler(t.tela_inicial("SEM CONEXÃO", [("Enter", "Tentar de novo")], e.mensagem), 20)
+                    except Ocioso:
+                        pass  # tenta de novo sozinha
                     continue
                 codigo = 1
                 if e.status == 401:

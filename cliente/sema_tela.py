@@ -343,6 +343,30 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
     return quadro
 
 
+def dormir() -> None:
+    """A SEMA dorme até alguém apertar uma tecla."""
+    import select
+    import termios
+    import tty
+
+    _limpar()
+    colunas, linhas = tamanho()
+    aviso = "Aperte qualquer tecla para me acordar"
+    _escrever("\033[?25l", _em(linhas - 1, (colunas - len(aviso)) // 2 + 1), cor(5), aviso)
+    entrada = sys.stdin.fileno()
+    modo = termios.tcgetattr(entrada)
+    antes: dict[int, str] = {}
+    i = 0
+    tty.setcbreak(entrada)
+    try:
+        while not select.select([entrada], [], [], 0.15)[0]:
+            _escrever(_grade(cenas.dormindo(i, colunas, (linhas - 3) * 2), 1, 1, antes))
+            i += 1
+    finally:
+        termios.tcsetattr(entrada, termios.TCSAFLUSH, modo)  # esquece a tecla apertada
+        _escrever("\033[?25h")
+
+
 # ----------------------------------------------------------------------
 # Conversa
 # ----------------------------------------------------------------------

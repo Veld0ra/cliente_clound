@@ -174,6 +174,9 @@ secreto leva ao terminal. Para desfazer: `sema --nao-abrir-no-login`. Se esquece
 do seu computador `ssh -t sema-casa ".local/bin/sema --nao-abrir-no-login"`.
 Não use junto com o `--servico` abaixo.
 
+Depois de 2 minutos sem ninguém digitar, a conversa é encerrada e a SEMA dorme na tela. Qualquer tecla
+acorda e volta ao menu. Enquanto está aberta, ela chama o servidor a cada 10 minutos para ele não dormir.
+
 ### Abrir sozinha ao ligar (opcional)
 
 Para a SEMA aparecer direto na tela ligada à Raspberry (tty1), no lugar do login:
