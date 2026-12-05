@@ -15,11 +15,14 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
 from itertools import groupby
+from pathlib import Path
 
 import sema_cenas as cenas
 
@@ -96,12 +99,41 @@ class _Fonte(ctypes.Structure):  # struct console_font_op do Linux
 
 KDFONTOP, GRAVAR, LER = 0x4B72, 0, 1
 METADE = "▀"  # metade de cima na cor da letra, metade de baixo na cor do fundo
-_fonte_antiga: "tuple[_Fonte, ctypes.Array] | None" = None
+FONTES = {8: "16", 10: "20x10", 12: "24x12", 14: "28x14", 16: "32x16"}  # largura: nome
+COLUNAS = {"normal": 165, "grande": 125}  # no máximo quantas letras por linha
+_em_uso = ""
+_original = os.path.join(tempfile.gettempdir(), f"sema-fonte-{os.getpid()}.psf")
+
+
+def _setfont(*args: str) -> bool:
+    try:
+        return subprocess.run(["setfont", *args], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _usar_fonte(nome: str) -> None:
+    """Letra do console da Raspberry: normal na tela inicial, grande na conversa."""
+    global _em_uso
+    if not CONSOLE or nome == _em_uso:
+        return
+    if not _em_uso:
+        _setfont("-O", _original)  # guarda a letra de antes, para devolver ao sair
+    try:
+        tela = int(Path("/sys/class/graphics/fb0/virtual_size").read_text().split(",")[0])
+    except (OSError, ValueError):
+        tela = 1920
+    for larg, fonte in FONTES.items():
+        if tela // larg <= COLUNAS[nome] and _setfont(f"Lat15-TerminusBold{fonte}"):
+            break
+    _em_uso = nome
+    if nome == "normal":
+        _criar_metade()
 
 
 def _criar_metade() -> None:
-    """A fonte do console da Raspberry não tem "▀": redesenha o "█" dela como "▀"."""
-    global METADE, _fonte_antiga
+    """A letra da Raspberry não tem "▀": redesenha o "█" dela como "▀"."""
+    global METADE
     METADE = ""  # se não der, cada linha de texto mostra um pixel só
     try:
         import fcntl
@@ -109,22 +141,18 @@ def _criar_metade() -> None:
         dados = ctypes.create_string_buffer(65536)
         f = _Fonte(LER, 0, 32, 32, 512, ctypes.addressof(dados))
         fcntl.ioctl(sys.stdin.fileno(), KDFONTOP, f)
-        por_linha = (f.width + 7) // 8
-        cheia = (((1 << f.width) - 1) << (por_linha * 8 - f.width)).to_bytes(por_linha, "big")
-        letra = 32 * por_linha  # o Linux reserva 32 linhas para cada letra
-        for n in range(f.charcount):
-            if dados.raw[n * letra:n * letra + f.height * por_linha] == cheia * f.height:
-                break
-        else:
-            return
-        novos = ctypes.create_string_buffer(dados.raw, 65536)
-        meio = f.height // 2
-        novos[n * letra + meio * por_linha:(n + 1) * letra] = bytes(letra - meio * por_linha)
-        fcntl.ioctl(sys.stdin.fileno(), KDFONTOP,
-                    _Fonte(GRAVAR, 0, f.width, f.height, f.charcount, ctypes.addressof(novos)))
-        f.op, f.data = GRAVAR, ctypes.addressof(dados)
-        _fonte_antiga = f, dados
-        METADE = "█"
+        tam = (f.width + 7) // 8  # bytes por linha
+        letra = 32 * tam  # o Linux reserva 32 linhas para cada letra
+        cheia = (((1 << f.width) - 1) << (tam * 8 - f.width)).to_bytes(tam, "big") * f.height
+        bruto = dados.raw
+        for n in range(0, f.charcount * letra, letra):
+            if bruto[n:n + len(cheia)] == cheia:
+                meio = f.height // 2 * tam
+                dados[n + meio:n + letra] = bytes(letra - meio)
+                f.op, f.flags, f.data = GRAVAR, 0, ctypes.addressof(dados)
+                fcntl.ioctl(sys.stdin.fileno(), KDFONTOP, f)
+                METADE = "█"
+                return
     except (ImportError, OSError, ValueError):
         pass
 
@@ -159,8 +187,6 @@ def _limpar() -> None:
 
 def iniciar() -> None:
     if CONSOLE:
-        if not _fonte_antiga:
-            _criar_metade()
         # Troca as 16 cores do console pelos tons de azul.
         _escrever(*(f"\033]P{i:x}{AZUIS[i % 8]}" for i in range(16)))
     _limpar()
@@ -168,15 +194,11 @@ def iniciar() -> None:
 
 def restaurar() -> None:
     """Devolve o terminal ao normal, com a fonte e as cores de antes."""
-    global _fonte_antiga
-    if _fonte_antiga:
-        import fcntl
-
-        try:
-            fcntl.ioctl(sys.stdin.fileno(), KDFONTOP, _fonte_antiga[0])
-        except (OSError, ValueError):
-            pass
-        _fonte_antiga = None
+    global _em_uso
+    if _em_uso:
+        _setfont(_original)
+        Path(_original).unlink(missing_ok=True)
+        _em_uso = ""
     _escrever("\033]R" if CONSOLE else "", "\033[0m\033[2J\033[H\033[?25h")
 
 
@@ -242,6 +264,8 @@ def ler(animacao=None) -> str:
         i = 0
         while not parar.wait(0.15):
             quadro = animacao(i)
+            if i == 0:  # ao trocar a letra, o readline apaga a borda da caixa
+                quadro += _em(linhas - 1, colunas) + cor(4) + "│"
             if quadro:
                 _escrever("\0337\033[?25l" + quadro + "\0338\033[?25h")
             i += 1
@@ -263,6 +287,7 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
     Em tela grande tem os gatinhos em cima do menu e o circuito do congresso dentro
     dele. Devolve essa animação, para passar ao ler() (None se não couber).
     """
+    _usar_fonte("normal")
     _limpar()
     colunas, linhas = tamanho()
     base = len("SEMA") * 5 + 3
@@ -289,6 +314,11 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
         for i, s in enumerate(SUGESTOES[: altura - 3]):
             _escrever(_em(y + 2 + i, larg + 4), cor(5), "· ", s)
 
+    grandes = cenas.itens_grandes(itens, larg - 4, (altura - 3) * 2) if gatos and METADE else None
+    if grandes:
+        _escrever(_grade(grandes, y + 1, 3, {}))
+        itens = ()
+
     # Listas compridas (muitos usuários) ocupam até 3 colunas.
     cabem = max(1, altura - (4 if aviso else 3))
     grupos = min(3, max(1, -(-len(itens) // cabem)))
@@ -302,7 +332,8 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
     if aviso:
         _escrever(_em(y + altura - 2, 3), cor(5), _so_texto(aviso)[: larg - 4])
 
-    placa = y + 3 + min(len(itens), cabem)  # o circuito fica entre os itens e o aviso
+    # O circuito fica entre os itens e o aviso.
+    placa = y + 1 + len(grandes) // 2 if grandes else y + 3 + min(len(itens), cabem)
     alt_placa = y + altura - 2 - placa
     com_placa = larg >= 100 and alt_placa >= 9
     if not (gatos or com_placa):
@@ -395,6 +426,7 @@ class TelaConversa:
         _escrever(*partes)
 
     def desenhar(self) -> None:
+        _usar_fonte("grande")
         _limpar()
         colunas, linhas, _, _, topo = self._medidas()
         self.rosto()

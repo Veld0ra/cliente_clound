@@ -8,28 +8,58 @@ from __future__ import annotations
 
 import math
 import random
+import unicodedata
 
 Grade = "list[list[int]]"
 
 # ----------------------------------------------------------------------
 # Letras em pixels
 # ----------------------------------------------------------------------
-LETRAS = {
-    "A": ("01110", "10001", "11111", "10001", "10001"),
-    "C": ("01111", "10000", "10000", "10000", "01111"),
-    "E": ("11111", "10000", "11110", "10000", "11111"),
-    "G": ("01111", "10000", "10011", "10001", "01111"),
-    "I": ("111", "010", "010", "010", "111"),
-    "N": ("10001", "11001", "10101", "10011", "10001"),
-    "O": ("01110", "10001", "10001", "10001", "01110"),
-    "P": ("11110", "10001", "11110", "10000", "10000"),
-    "R": ("11110", "10001", "11110", "10010", "10001"),
-    "S": ("01111", "10000", "01110", "00001", "11110"),
-    "U": ("10001", "10001", "10001", "10001", "01110"),
-    "3": ("11110", "00001", "01110", "00001", "11110"),
-    "º": ("111", "101", "111", "000", "111"),
-    " ": ("00", "00", "00", "00", "00"),
-}
+LETRAS = {letra: desenho.split() for letra, desenho in {
+    "0": "01110 10011 10101 11001 01110",
+    "1": "010 110 010 010 111",
+    "2": "11110 00001 01110 10000 11111",
+    "3": "11110 00001 01110 00001 11110",
+    "4": "10010 10010 11111 00010 00010",
+    "5": "11111 10000 11110 00001 11110",
+    "6": "01110 10000 11110 10001 01110",
+    "7": "11111 00001 00010 00100 00100",
+    "8": "01110 10001 01110 10001 01110",
+    "9": "01110 10001 01111 00001 01110",
+    "A": "01110 10001 11111 10001 10001",
+    "B": "11110 10001 11110 10001 11110",
+    "C": "01111 10000 10000 10000 01111",
+    "D": "11110 10001 10001 10001 11110",
+    "E": "11111 10000 11110 10000 11111",
+    "F": "11111 10000 11110 10000 10000",
+    "G": "01111 10000 10011 10001 01111",
+    "H": "10001 10001 11111 10001 10001",
+    "I": "111 010 010 010 111",
+    "J": "00111 00010 00010 10010 01100",
+    "K": "10001 10010 11100 10010 10001",
+    "L": "10000 10000 10000 10000 11111",
+    "M": "10001 11011 10101 10001 10001",
+    "N": "10001 11001 10101 10011 10001",
+    "O": "01110 10001 10001 10001 01110",
+    "P": "11110 10001 11110 10000 10000",
+    "Q": "01110 10001 10101 10010 01101",
+    "R": "11110 10001 11110 10010 10001",
+    "S": "01111 10000 01110 00001 11110",
+    "T": "11111 00100 00100 00100 00100",
+    "U": "10001 10001 10001 10001 01110",
+    "V": "10001 10001 10001 01010 00100",
+    "W": "10001 10001 10101 11011 10001",
+    "X": "10001 01010 00100 01010 10001",
+    "Y": "10001 01010 00100 00100 00100",
+    "Z": "11111 00010 00100 01000 11111",
+    "º": "111 101 111 000 111",
+    "?": "1110 0001 0110 0000 0100",
+    "-": "000 000 111 000 000",
+    ".": "0 0 0 0 1",
+    " ": "00 00 00 00 00",
+}.items()}
+# Acentos, desenhados uma linha acima da letra (a cedilha, embaixo).
+ACENTOS = {"\u0301": "00010", "\u0300": "01000", "\u0302": "00100", "\u0303": "01010", "\u0327": "00100"}
 
 
 def nova(larg: int, alt: int) -> Grade:
@@ -48,22 +78,56 @@ def bloco(g: Grade, x: int, y: int, larg: int, alt: int, tom: int) -> None:
 
 
 def largura(texto: str) -> int:
-    return sum(len(LETRAS[c][0]) + 1 for c in texto) - 1
+    return sum(len(LETRAS[c][0]) + 1 for c in texto if c not in ACENTOS) - 1
+
+
+def escrever(g: Grade, texto: str, x: int, y: int, tom) -> None:
+    """tom pode ser um número ou uma função (x, y) -> número."""
+    def pinta(px: int, py: int) -> None:
+        ponto(g, px, py, tom(px, py) if callable(tom) else tom)
+
+    anterior = x
+    for c in texto:
+        if c in ACENTOS:
+            for k, p in enumerate(ACENTOS[c]):
+                if p == "1":
+                    pinta(anterior + k - (c == "\u0327"), y + (5 if c == "\u0327" else -1))
+            continue
+        for j, linha in enumerate(LETRAS[c]):
+            for k, p in enumerate(linha):
+                if p == "1":
+                    pinta(x + k, y + j)
+        anterior = x
+        x += len(LETRAS[c][0]) + 1
 
 
 def titulo(g: Grade, i: int, y: int) -> None:
     """3º CONGRESSO / UNISENAI SP, com um brilho passando."""
     larg = len(g[0])
     faixa = (i * 3) % (larg + 60) - 20
-    for texto, tom in (("3º CONGRESSO", 5), ("UNISENAI SP", 4)):
-        x = (larg - largura(texto)) // 2
-        for c in texto:
-            for j, linha in enumerate(LETRAS[c]):
-                for k, p in enumerate(linha):
-                    if p == "1":
-                        ponto(g, x + k, y + j, 7 if 0 <= x + k + y + j - faixa < 7 else tom)
-            x += len(LETRAS[c][0]) + 1
-        y += 7
+    for n, (texto, tom) in enumerate((("3º CONGRESSO", 5), ("UNISENAI SP", 4))):
+        escrever(g, texto, (larg - largura(texto)) // 2, y + 7 * n,
+                 lambda px, py, tom=tom: 7 if 0 <= px + py - 7 * n - faixa < 7 else tom)
+
+
+def itens_grandes(itens, larg: int, alt: int) -> "Grade | None":
+    """O menu em letras grandes, ou None se não couber."""
+    por_coluna = alt // 7
+    if not itens or por_coluna < 1:
+        return None
+    colunas = -(-len(itens) // por_coluna)
+    textos = [unicodedata.normalize("NFD", t.upper()) for _, t in itens]
+    if (any(c not in LETRAS and c not in ACENTOS for t in textos for c in t)
+            or any(not tecla.isdigit() for tecla, _ in itens)
+            or max(largura(t) for t in textos) + 18 > larg // colunas):
+        return None
+    g = nova(larg, 7 * min(len(itens), por_coluna) + len(itens) % 2)
+    for n, ((tecla, _), texto) in enumerate(zip(itens, textos)):
+        x, y = n // por_coluna * (larg // colunas), n % por_coluna * 7
+        bloco(g, x, y + 1, 13, 5, 2)
+        escrever(g, tecla, x + (13 - largura(tecla)) // 2, y + 1, 7)
+        escrever(g, texto, x + 16, y + 1, 7)
+    return g
 
 
 # ----------------------------------------------------------------------

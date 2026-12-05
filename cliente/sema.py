@@ -90,10 +90,9 @@ def carregar_config() -> tuple[str, str]:
     return url, chave
 
 
-def configurar_login(ligar: bool) -> int:
+def configurar_login(ligar: bool, secreto: str = "") -> int:
     """Liga ou desliga o modo exposição para o usuário atual da Raspberry."""
-    secreto = ""
-    if ligar:
+    if ligar and not secreto:
         print("Escolha o comando secreto que fecha a SEMA (ele não aparece enquanto você digita).")
         while True:
             secreto = getpass.getpass("Comando secreto: ").strip()
@@ -205,7 +204,7 @@ def menu_inicial(api: Api) -> dict | None:
     while True:
         itens = [
             ("1", "Usuário conhecido"),
-            ("2", "Cadastrar novo usuário"),
+            ("2", "Novo usuário"),
             ("3", "Modo visitante"),
         ]
         escolha = ler(t.tela_inicial("MENU", itens if SECRETO else itens + [("0", "Sair")], aviso))
@@ -365,6 +364,6 @@ def principal() -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--abrir-no-login"], ["--nao-abrir-no-login"]):
-        sys.exit(configurar_login(sys.argv[1] == "--abrir-no-login"))
+    if sys.argv[1:2] in (["--abrir-no-login"], ["--nao-abrir-no-login"]):
+        sys.exit(configurar_login(sys.argv[1] == "--abrir-no-login", "".join(sys.argv[2:3])))
     sys.exit(principal())
