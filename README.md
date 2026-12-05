@@ -160,6 +160,7 @@ Se aparecer "command not found" logo depois de instalar, saia (`exit`) e entre d
 | `/rosto` e `/sem rosto` | Mostra e tira o rosto da SEMA (começa sem) |
 | `/limpar` | Limpa a tela |
 | `/ajuda` | Mostra os comandos |
+| `reboot` e `desligar` | Reinicia e desliga a Raspberry (não aparecem no `/ajuda`) |
 
 ### Modo exposição: abrir no login e fechar só com comando secreto
 

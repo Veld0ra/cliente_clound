@@ -100,8 +100,8 @@ class _Fonte(ctypes.Structure):  # struct console_font_op do Linux
 KDFONTOP, GRAVAR, LER = 0x4B72, 0, 1
 METADE = "▀"  # metade de cima na cor da letra, metade de baixo na cor do fundo
 FONTES = {8: "16", 10: "20x10", 12: "24x12", 14: "28x14", 16: "32x16"}  # largura: nome
-COLUNAS = {"normal": 165, "grande": 125}  # no máximo quantas letras por linha
-_em_uso = ""
+COLUNAS = 125  # no máximo quantas letras por linha
+_trocou = False
 _original = os.path.join(tempfile.gettempdir(), f"sema-fonte-{os.getpid()}.psf")
 
 
@@ -112,23 +112,21 @@ def _setfont(*args: str) -> bool:
         return False
 
 
-def _usar_fonte(nome: str) -> None:
-    """Letra do console da Raspberry: normal na tela inicial, grande na conversa."""
-    global _em_uso
-    if not CONSOLE or nome == _em_uso:
+def _usar_fonte() -> None:
+    """Letra grande no console da Raspberry."""
+    global _trocou
+    if _trocou:
         return
-    if not _em_uso:
-        _setfont("-O", _original)  # guarda a letra de antes, para devolver ao sair
+    _trocou = True
+    _setfont("-O", _original)  # guarda a letra de antes, para devolver ao sair
     try:
         tela = int(Path("/sys/class/graphics/fb0/virtual_size").read_text().split(",")[0])
     except (OSError, ValueError):
         tela = 1920
     for larg, fonte in FONTES.items():
-        if tela // larg <= COLUNAS[nome] and _setfont(f"Lat15-TerminusBold{fonte}"):
+        if tela // larg <= COLUNAS and _setfont(f"Lat15-TerminusBold{fonte}"):
             break
-    _em_uso = nome
-    if nome == "normal":
-        _criar_metade()
+    _criar_metade()
 
 
 def _criar_metade() -> None:
@@ -187,6 +185,7 @@ def _limpar() -> None:
 
 def iniciar() -> None:
     if CONSOLE:
+        _usar_fonte()
         # Troca as 16 cores do console pelos tons de azul.
         _escrever(*(f"\033]P{i:x}{AZUIS[i % 8]}" for i in range(16)))
     _limpar()
@@ -194,11 +193,11 @@ def iniciar() -> None:
 
 def restaurar() -> None:
     """Devolve o terminal ao normal, com a fonte e as cores de antes."""
-    global _em_uso
-    if _em_uso:
+    global _trocou
+    if _trocou:
         _setfont(_original)
         Path(_original).unlink(missing_ok=True)
-        _em_uso = ""
+        _trocou = False
     _escrever("\033]R" if CONSOLE else "", "\033[0m\033[2J\033[H\033[?25h")
 
 
@@ -287,12 +286,11 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
     Em tela grande tem os gatinhos em cima do menu e o circuito do congresso dentro
     dele. Devolve essa animação, para passar ao ler() (None se não couber).
     """
-    _usar_fonte("normal")
     _limpar()
     colunas, linhas = tamanho()
     base = len("SEMA") * 5 + 3
-    for px, py in ((4, 2), (2, 1), (1, 1)):
-        if base * px + 2 <= colunas and 5 * py <= linhas // 3:
+    for px, py, minimo in ((4, 2, 37), (2, 1, 15), (1, 1, 0)):
+        if base * px + 2 <= colunas and linhas >= minimo:
             break
     y = 2
     for i in range(5):
@@ -301,7 +299,7 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
             _escrever(_em(y), _pixels(pixels, px, lambda p: 6 - i))
             y += 1
     y += 1
-    gatos = y if linhas >= 34 else 0  # linha onde começam, em cima do menu
+    gatos = y if linhas >= 32 else 0  # linha onde começam, em cima do menu
     if gatos:
         y += cenas.ALTURA_GATOS // 2
 
@@ -314,11 +312,6 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
         for i, s in enumerate(SUGESTOES[: altura - 3]):
             _escrever(_em(y + 2 + i, larg + 4), cor(5), "· ", s)
 
-    grandes = cenas.itens_grandes(itens, larg - 4, (altura - 3) * 2) if gatos and METADE else None
-    if grandes:
-        _escrever(_grade(grandes, y + 1, 3, {}))
-        itens = ()
-
     # Listas compridas (muitos usuários) ocupam até 3 colunas.
     cabem = max(1, altura - (4 if aviso else 3))
     grupos = min(3, max(1, -(-len(itens) // cabem)))
@@ -326,16 +319,16 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
     for i, (tecla, texto) in enumerate(itens[: cabem * grupos]):
         marca = f" {tecla} " if tecla else ""
         texto = _so_texto(texto)[: max(1, largo - len(marca) - 2)]
-        _escrever(_em(y + 2 + i % cabem if altura > 4 else y + 1 + i % cabem,
+        _escrever(_em(y + 1 + i % cabem,
                       3 + (i // cabem) * largo),
                   cor(7, 2, True), marca, cor(7, 0, True), " " if marca else "", texto)
     if aviso:
         _escrever(_em(y + altura - 2, 3), cor(5), _so_texto(aviso)[: larg - 4])
 
     # O circuito fica entre os itens e o aviso.
-    placa = y + 1 + len(grandes) // 2 if grandes else y + 3 + min(len(itens), cabem)
+    placa = y + 2 + min(len(itens), cabem)
     alt_placa = y + altura - 2 - placa
-    com_placa = larg >= 100 and alt_placa >= 9
+    com_placa = larg >= 90 and alt_placa >= 9
     if not (gatos or com_placa):
         return None
     antes: dict[int, str] = {}
@@ -426,7 +419,6 @@ class TelaConversa:
         _escrever(*partes)
 
     def desenhar(self) -> None:
-        _usar_fonte("grande")
         _limpar()
         colunas, linhas, _, _, topo = self._medidas()
         self.rosto()

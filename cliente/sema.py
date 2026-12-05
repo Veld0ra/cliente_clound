@@ -17,8 +17,10 @@ import getpass
 import os
 import re
 import signal
+import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -51,6 +53,14 @@ class Sair(Exception):
     """Fecha o programa."""
 
 
+class Energia(Sair):
+    """Fecha o programa e reinicia ou desliga a Raspberry."""
+
+
+# O que a pessoa digita: (ação do systemctl, aviso)
+ENERGIA = {"reboot": ("reboot", "Reiniciando..."), "desligar": ("poweroff", "Desligando...")}
+
+
 # ----------------------------------------------------------------------
 # Utilidades
 # ----------------------------------------------------------------------
@@ -72,11 +82,31 @@ def ler(animacao=None) -> str:
         raise Sair from None
     if SECRETO and texto.lower() == SECRETO:
         raise Sair
+    if texto.lower().lstrip("/") in ENERGIA:
+        raise Energia(texto.lower().lstrip("/"))
     return texto
 
 
 def avisar_repeticao(tentativa: int, espera: int, motivo: str) -> None:
     t.recado(f"Tentando de novo em {espera}s (tentativa {tentativa + 1})")
+
+
+def energia(pedido: str) -> int:
+    """Reinicia ou desliga a Raspberry, sem devolver o terminal no meio."""
+    acao, aviso = ENERGIA[pedido]
+    print(aviso, flush=True)
+    for comando in (["sudo", "-n", "systemctl", acao], ["systemctl", "--no-ask-password", acao]):
+        try:
+            if subprocess.run(comando, capture_output=True).returncode == 0:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                signal.signal(signal.SIGHUP, signal.SIG_DFL)
+                time.sleep(120)
+                return 0
+        except OSError:
+            pass
+    print("A Raspberry não deixou. Voltando para a SEMA.", flush=True)
+    time.sleep(4)
+    return principal()
 
 
 def carregar_config() -> tuple[str, str]:
@@ -122,6 +152,7 @@ def configurar_login(ligar: bool, secreto: str = "") -> int:
         texto = texto.rstrip("\n") + f"""
 
 # >>> sema
+alias desligar='sudo poweroff'
 if [ -t 0 ] && [ -t 1 ]; then
   trap '' INT QUIT TSTP
   "{sys.executable}" "{PASTA / 'sema.py'}"
@@ -330,7 +361,7 @@ def principal() -> int:
         for sinal in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
             signal.signal(sinal, signal.SIG_IGN)
 
-    codigo, fim = 0, "Até mais."
+    codigo, fim, pedido = 0, "Até mais.", ""
     try:
         while True:
             try:
@@ -354,11 +385,14 @@ def principal() -> int:
                 else:
                     fim = e.mensagem
                 break
-    except (Sair, KeyboardInterrupt):
+    except (Sair, KeyboardInterrupt) as e:
+        pedido = str(e) if isinstance(e, Energia) else ""
         if conversa:
             conversa.encerrar("sair")
     finally:
         t.restaurar()
+    if pedido:
+        return energia(pedido)
     print(fim)
     return codigo
 

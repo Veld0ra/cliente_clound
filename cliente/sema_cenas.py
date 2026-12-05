@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import random
-import unicodedata
 
 Grade = "list[list[int]]"
 
@@ -108,26 +107,6 @@ def titulo(g: Grade, i: int, y: int) -> None:
     for n, (texto, tom) in enumerate((("3º CONGRESSO", 5), ("UNISENAI SP", 4))):
         escrever(g, texto, (larg - largura(texto)) // 2, y + 7 * n,
                  lambda px, py, tom=tom: 7 if 0 <= px + py - 7 * n - faixa < 7 else tom)
-
-
-def itens_grandes(itens, larg: int, alt: int) -> "Grade | None":
-    """O menu em letras grandes, ou None se não couber."""
-    por_coluna = alt // 7
-    if not itens or por_coluna < 1:
-        return None
-    colunas = -(-len(itens) // por_coluna)
-    textos = [unicodedata.normalize("NFD", t.upper()) for _, t in itens]
-    if (any(c not in LETRAS and c not in ACENTOS for t in textos for c in t)
-            or any(not tecla.isdigit() for tecla, _ in itens)
-            or max(largura(t) for t in textos) + 18 > larg // colunas):
-        return None
-    g = nova(larg, 7 * min(len(itens), por_coluna) + len(itens) % 2)
-    for n, ((tecla, _), texto) in enumerate(zip(itens, textos)):
-        x, y = n // por_coluna * (larg // colunas), n % por_coluna * 7
-        bloco(g, x, y + 1, 13, 5, 2)
-        escrever(g, tecla, x + (13 - largura(tecla)) // 2, y + 1, 7)
-        escrever(g, texto, x + 16, y + 1, 7)
-    return g
 
 
 # ----------------------------------------------------------------------
