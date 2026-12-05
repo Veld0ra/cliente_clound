@@ -112,9 +112,61 @@ def _setfont(*args: str) -> bool:
         return False
 
 
+class Monitor:
+    """Pinta os desenhos direto no monitor da Raspberry.
+
+    Assim eles têm pixels pequenos mesmo com a letra grande: cada letra ocupa
+    2 por 4 pixels de desenho.
+    """
+
+    def __init__(self, letra: int, pasta: str = "/sys/class/graphics/fb0", tela: str = "/dev/fb0"):
+        def info(nome: str) -> str:
+            return Path(pasta, nome).read_text().strip()
+
+        self.linha = int(info("stride"))
+        self.altura = int(info("virtual_size").split(",")[1])
+        self.letra = letra  # largura; a altura é o dobro
+        self.px = letra // 2
+        self.bytes = int(info("bits_per_pixel")) // 8
+        if self.bytes not in (2, 4):
+            raise ValueError("formato de tela desconhecido")
+        self.cores = []
+        for r, g, b in map(bytes.fromhex, AZUIS):
+            cor16 = (r >> 3 << 11 | g >> 2 << 5 | b >> 3).to_bytes(2, "little")
+            self.cores.append((cor16 if self.bytes == 2 else bytes((b, g, r, 255))) * self.px)
+        self.arq = open(tela, "r+b", buffering=0)
+        self.apagar()  # se não der para pintar, descobre aqui
+
+    def pintar(self, g, linha: int, coluna: int, antes: dict) -> None:
+        topo = (linha - 1) * self.letra * 2
+        esq = (coluna - 1) * self.letra * self.bytes
+        for n, tons in enumerate(g):
+            if antes.get((linha, n)) == tons:
+                continue
+            antes[linha, n] = tons
+            faixa = b"".join([self.cores[t] for t in tons])
+            for y in range(topo + n * self.px, min(topo + (n + 1) * self.px, self.altura)):
+                self.arq.seek(y * self.linha + esq)
+                self.arq.write(faixa)
+
+    def apagar(self) -> None:
+        self.arq.seek(0)
+        fundo = self.cores[0][:self.bytes] * (self.linha // self.bytes)
+        for _ in range(self.altura):
+            self.arq.write(fundo)
+
+
+_monitor: "Monitor | None" = None
+
+
+def _escala() -> tuple[int, int]:
+    """Quantos pixels de desenho cabem em cada letra (largura, altura)."""
+    return (2, 4) if _monitor else (1, 2)
+
+
 def _usar_fonte() -> None:
     """Letra grande no console da Raspberry."""
-    global _trocou
+    global _trocou, _monitor
     if _trocou:
         return
     _trocou = True
@@ -125,6 +177,10 @@ def _usar_fonte() -> None:
         tela = 1920
     for larg, fonte in FONTES.items():
         if tela // larg <= COLUNAS and _setfont(f"Lat15-TerminusBold{fonte}"):
+            try:
+                _monitor = Monitor(larg)
+            except (OSError, ValueError):
+                pass  # sem acesso: desenha com letras mesmo
             break
     _criar_metade()
 
@@ -180,6 +236,8 @@ def _escrever(*partes: str) -> None:
 
 
 def _limpar() -> None:
+    if _monitor:
+        _monitor.apagar()
     _escrever(cor(7), "\033[2J", _em(1))
 
 
@@ -193,7 +251,11 @@ def iniciar() -> None:
 
 def restaurar() -> None:
     """Devolve o terminal ao normal, com a fonte e as cores de antes."""
-    global _trocou
+    global _trocou, _monitor
+    if _monitor:
+        _monitor.apagar()
+        _monitor.arq.close()
+        _monitor = None
     if _trocou:
         _setfont(_original)
         Path(_original).unlink(missing_ok=True)
@@ -220,8 +282,11 @@ def _pixels(linha: str, px: int, cores) -> str:
     return cor(7) + margem + corpo + cor(7)
 
 
-def _grade(g, linha: int, coluna: int, antes: dict[int, str]) -> str:
-    """Desenha uma grade de sema_cenas (2 pixels por linha), só onde mudou."""
+def _grade(g, linha: int, coluna: int, antes: dict) -> str:
+    """Desenha uma grade de sema_cenas, só onde mudou."""
+    if _monitor:
+        _monitor.pintar(g, linha, coluna, antes)
+        return ""
     partes = []
     for n, (cima, baixo) in enumerate(zip(g[::2], g[1::2])):
         texto = ""
@@ -300,8 +365,11 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
             y += 1
     y += 1
     gatos = y if linhas >= 32 else 0  # linha onde começam, em cima do menu
+    ex, ey = _escala()
     if gatos:
-        y += cenas.ALTURA_GATOS // 2
+        alt_gatos = -(-cenas.ALTURA_GATOS // ey)
+        sobra = alt_gatos * ey - cenas.ALTURA_GATOS  # pixels vazios em cima deles
+        y += alt_gatos
 
     altura = linhas - 2 - y
     lateral = 22 if colunas >= 70 else 0
@@ -314,29 +382,33 @@ def tela_inicial(titulo: str, itens=(), aviso: str = ""):
 
     # Listas compridas (muitos usuários) ocupam até 3 colunas.
     cabem = max(1, altura - (4 if aviso else 3))
+    folga = 2 if altura >= 18 and len(itens) < cabem else 1
     grupos = min(3, max(1, -(-len(itens) // cabem)))
     largo = (larg - 4) // grupos
     for i, (tecla, texto) in enumerate(itens[: cabem * grupos]):
         marca = f" {tecla} " if tecla else ""
         texto = _so_texto(texto)[: max(1, largo - len(marca) - 2)]
-        _escrever(_em(y + 1 + i % cabem,
+        _escrever(_em(y + folga + i % cabem,
                       3 + (i // cabem) * largo),
                   cor(7, 2, True), marca, cor(7, 0, True), " " if marca else "", texto)
     if aviso:
         _escrever(_em(y + altura - 2, 3), cor(5), _so_texto(aviso)[: larg - 4])
 
     # O circuito fica entre os itens e o aviso.
-    placa = y + 2 + min(len(itens), cabem)
+    placa = y + folga + 1 + min(len(itens), cabem)
     alt_placa = y + altura - 2 - placa
-    com_placa = larg >= 90 and alt_placa >= 9
+    com_placa = larg * ex >= 90 and alt_placa * ey >= 18
     if not (gatos or com_placa):
         return None
-    antes: dict[int, str] = {}
+    antes: dict = {}
 
     def quadro(i: int) -> str:
-        texto = _grade(cenas.gatos(i, colunas), gatos, 1, antes) if gatos else ""
+        texto = ""
+        if gatos:
+            vazias = [[0] * (colunas * ex)] * sobra
+            texto = _grade(vazias + cenas.gatos(i, colunas * ex), gatos, 1, antes)
         if com_placa:
-            texto += _grade(cenas.circuito(i, larg - 4, alt_placa * 2), placa, 3, antes)
+            texto += _grade(cenas.circuito(i, (larg - 4) * ex, alt_placa * ey), placa, 3, antes)
         return texto
 
     _escrever(quadro(0))
@@ -355,12 +427,13 @@ def dormir() -> None:
     _escrever("\033[?25l", _em(linhas - 1, (colunas - len(aviso)) // 2 + 1), cor(5), aviso)
     entrada = sys.stdin.fileno()
     modo = termios.tcgetattr(entrada)
-    antes: dict[int, str] = {}
+    antes: dict = {}
+    ex, ey = _escala()
     i = 0
     tty.setcbreak(entrada)
     try:
         while not select.select([entrada], [], [], 0.15)[0]:
-            _escrever(_grade(cenas.dormindo(i, colunas, (linhas - 3) * 2), 1, 1, antes))
+            _escrever(_grade(cenas.dormindo(i, colunas * ex, (linhas - 3) * ey), 1, 1, antes))
             i += 1
     finally:
         termios.tcsetattr(entrada, termios.TCSAFLUSH, modo)  # esquece a tecla apertada
