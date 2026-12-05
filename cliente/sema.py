@@ -208,8 +208,54 @@ fi
 # ----------------------------------------------------------------------
 # Telas
 # ----------------------------------------------------------------------
+def procurar_wifi() -> None:
+    """Na Raspberry, tenta de novo as redes salvas (o sistema desiste por uns minutos)."""
+    if not t.CONSOLE:
+        return
+    def nmcli(*args: str) -> str:
+        return subprocess.run(["sudo", "-n", "nmcli", *args], capture_output=True, text=True, timeout=45).stdout
+    try:
+        if nmcli("-g", "GENERAL.STATE", "device", "show", "wlan0").startswith("30"):  # desconectado
+            nmcli("device", "wifi", "rescan")
+            time.sleep(4)
+            nmcli("device", "connect", "wlan0")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def conectar(api: Api, de_novo: bool = False) -> bool:
+    """Uma tentativa de achar a internet, de uns 12 segundos (mais, se procurar o Wi-Fi)."""
+    achou, acabou = [], threading.Event()
+
+    def tentar() -> None:
+        if de_novo:
+            procurar_wifi()
+        for _ in range(12):
+            if api.tem_internet():
+                achou.append(True)
+                break
+            time.sleep(1)
+        acabou.set()
+
+    threading.Thread(target=tentar, daemon=True).start()
+    with t.Esperando("Procurando a internet" if de_novo else "Conectando"):
+        acabou.wait(60 if de_novo else 12)
+    return bool(achou)
+
+
+def esperar_internet(api: Api) -> None:
+    """Sem internet, avisa na tela e só tenta de novo quando a pessoa pedir."""
+    conectado = conectar(api)
+    while not conectado:
+        ler(t.tela_inicial("NÃO CONECTADO À INTERNET", [("Enter", "Tentar de novo")],
+                           "Ligue a internet do celular e deixe ele por perto."), 0)
+        conectado = conectar(api, de_novo=True)
+
+
 def tela_boot(api: Api) -> None:
     t.iniciar()
+    t.tela_inicial("BOAS-VINDAS")
+    esperar_internet(api)
     t.tela_inicial("BOAS-VINDAS")
     with t.Esperando("Conectando") as e:
         # Se demorar, é o Render acordando: avisa em vez de parecer travado.
@@ -419,10 +465,7 @@ def principal() -> int:
                 if conversa:
                     conversa.encerrar("sair")
                 if SECRETO:
-                    try:
-                        ler(t.tela_inicial("SEM CONEXÃO", [("Enter", "Tentar de novo")], e.mensagem), 20)
-                    except Ocioso:
-                        pass  # tenta de novo sozinha
+                    ler(t.tela_inicial("SEM CONEXÃO", [("Enter", "Tentar de novo")], e.mensagem), 0)
                     continue
                 codigo = 1
                 if e.status == 401:

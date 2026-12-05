@@ -10,6 +10,7 @@ import json
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -52,6 +53,15 @@ class Api:
         self.ao_repetir: Callable[[int, int, str], None] | None = None
 
     # ------------------------------------------------------------------
+    def tem_internet(self) -> bool:
+        """O Render atende a conexão mesmo com o servidor dormindo."""
+        u = urllib.parse.urlsplit(self.url)
+        try:
+            socket.create_connection((u.hostname, u.port or (443 if u.scheme == "https" else 80)), 4).close()
+            return True
+        except OSError:
+            return False
+
     def _uma_vez(self, metodo: str, caminho: str, corpo: dict | None, timeout: float):
         dados = json.dumps(corpo).encode() if corpo is not None else None
         pedido = urllib.request.Request(
@@ -88,6 +98,8 @@ class Api:
                 repetir = isinstance(e, SemConexao) or e.status in REPETIR_STATUS
                 if not repetir or n == tentativas - 1:
                     raise
+                if n and isinstance(e, SemConexao) and not self.tem_internet():
+                    raise  # sem internet não adianta insistir
                 espera = ESPERAS[min(n, len(ESPERAS) - 1)]
                 if self.ao_repetir:
                     self.ao_repetir(n + 1, espera, e.mensagem)
@@ -104,6 +116,8 @@ class Api:
                 return
             except ErroAPI as e:
                 if time.monotonic() >= fim or not (isinstance(e, SemConexao) or e.status in REPETIR_STATUS):
+                    raise
+                if isinstance(e, SemConexao) and not self.tem_internet():
                     raise
                 time.sleep(3)
 
